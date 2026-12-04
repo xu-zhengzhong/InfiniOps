@@ -98,9 +98,15 @@ See the [D0 contract](sparse/06-d0-contract.md),
 [operator API alignment](operator-api-alignment.md#sparse-api-contract).
 
 The NVIDIA build registers native slot 0 for these six forward operators. GPU1
-uses synchronous checked calls, CUDA kernels and Toolkit CUB. Installation and
-metadata checks passed with CUDA 12.8. Device execution is pending hardware
-verification. [GPU1 matrix and verification](sparse/17-gpu1-implementation.md)
+uses synchronous checked calls, CUDA kernels and Toolkit CUB. The synchronous
+device tests passed on A100 with CUDA 12.8 in the GPU2 builds.
+[GPU1 operator matrix](sparse/17-gpu1-implementation.md)
+
+GPU2 adds explicit asynchronous submission, event waits across streams and
+caller-owned fixed-structure plans for native NVIDIA slot 0. Enclosing CUDA
+graph capture requires the experimental build option. The A100 suite exercises
+cross-stream lifetime, asynchronous result publication and replay of the four
+fixed-output operators. [GPU2 interfaces and verification](sparse/18-gpu2-implementation.md)
 
 `Tensor` remains the dense `TensorView` alias. Sparse support must not alter its
 object layout, hash, equality, or existing dense call signatures. Generators,

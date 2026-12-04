@@ -62,23 +62,12 @@ __global__ void CheckCsr(const I* crow, const I* col, std::size_t n,
 
 }  // namespace
 
-ValidationResult Validate(const SparseTensor& input, cudaStream_t stream,
-                          Diagnostic* scratch) {
+void EnqueueValidation(const SparseTensor& input, cudaStream_t stream,
+                       Diagnostic* scratch) {
   const auto n = input.nnz();
-  if (input.layout() == TensorLayout::kCoo && n == 0) return {};
+  if (input.layout() == TensorLayout::kCoo && n == 0) return;
   const detail::SparseComponents src(input);
   const auto shape = input.shape();
-  Diagnostic host{};
-  struct Temporary {
-    Diagnostic* data{};
-    ~Temporary() {
-      if (data) (void)cudaFree(data);
-    }
-  } temporary;
-  if (!scratch) {
-    Check(cudaMalloc(&temporary.data, sizeof(Diagnostic)));
-    scratch = temporary.data;
-  }
   Check(cudaMemsetAsync(scratch, 0, sizeof(Diagnostic), stream));
   if (!src.columns) {
     bool coalesced = false;
@@ -99,6 +88,23 @@ ValidationResult Validate(const SparseTensor& input, cudaStream_t stream,
       launch(std::int64_t{});
   }
   Check(cudaGetLastError());
+}
+
+ValidationResult Validate(const SparseTensor& input, cudaStream_t stream,
+                          Diagnostic* scratch) {
+  if (input.layout() == TensorLayout::kCoo && !input.nnz()) return {};
+  struct Temporary {
+    Diagnostic* data{};
+    ~Temporary() {
+      if (data) (void)cudaFree(data);
+    }
+  } temporary;
+  if (!scratch) {
+    Check(cudaMalloc(&temporary.data, sizeof(Diagnostic)));
+    scratch = temporary.data;
+  }
+  EnqueueValidation(input, stream, scratch);
+  Diagnostic host{};
   Check(cudaMemcpyAsync(&host, scratch, sizeof(host), cudaMemcpyDeviceToHost,
                         stream));
   Check(cudaStreamSynchronize(stream));

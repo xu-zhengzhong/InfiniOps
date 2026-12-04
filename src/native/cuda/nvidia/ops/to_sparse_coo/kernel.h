@@ -10,13 +10,15 @@ class Operator<ToSparseCoo, Device::Type::kNvidia, 0> : public ToSparseCoo {
  public:
   using ToSparseCoo::ToSparseCoo;
 
-  static bool supports(const SparseTensor& input, const SparseTensor&) {
+  static bool supports(const SparseTensor& input, const SparseTensor&,
+                       SparseFixedPlan* = nullptr) {
     return input.layout() == TensorLayout::kCsr;
   }
 
   static ValidationResult checked_call(const Handle& handle, const Config&,
                                        const SparseTensor& input,
-                                       const SparseTensor& out);
+                                       const SparseTensor& out,
+                                       SparseFixedPlan* plan = nullptr);
 };
 
 }  // namespace infini::ops

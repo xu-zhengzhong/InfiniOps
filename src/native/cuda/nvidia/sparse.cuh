@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <functional>
 
 #include "common/sparse_buffers.h"
 
@@ -47,7 +48,11 @@ struct Diagnostic {
   int code;
   ValidationComponent component;
   std::size_t position;
+  int groups;  // DeviceSelect count for dynamic sorted COO (N <= INT_MAX).
 };
+
+void EnqueueValidation(const SparseTensor& input, cudaStream_t stream,
+                       Diagnostic* scratch);
 
 ValidationResult Validate(const SparseTensor& input, cudaStream_t stream,
                           Diagnostic* scratch);
@@ -68,16 +73,74 @@ class DeviceScope {
   bool changed_{};
 };
 
+inline void OutsideCapture(cudaStream_t stream) {
+  cudaStreamCaptureStatus capture;
+  Check(cudaStreamIsCapturing(stream, &capture));
+  if (capture != cudaStreamCaptureStatusNone)
+    throw CudaFailure{cudaErrorStreamCaptureUnsupported};
+}
+
+// Run cleanup on the allocation device, including from a different host thread.
+// CUDA calls here do not change InfiniRT's thread-local backend selection.
+template <class F>
+void Cleanup(int device, F release) noexcept {
+  try {
+    DeviceScope guard(device);
+    release();
+  } catch (CudaFailure) {
+    // The CUDA context can already be gone during process shutdown.
+  }
+}
+
+class Event final : public detail::SparseEventBackend {
+ public:
+  explicit Event(int device) : device_(device) {}
+  ~Event() override;
+  SparseFinalizeResult Poll(bool wait, std::size_t* nnz) const override;
+  ValidationResult WaitOn(const Handle& consumer) const override;
+
+  // Called with device selected. Allocate everything before launching work.
+  void Create(bool readback, std::size_t known_nnz, bool sorted);
+  Diagnostic* host() const { return host_; }
+  void Record(cudaStream_t stream);
+
+ private:
+  int device_;
+  cudaEvent_t event_{};
+  Diagnostic* host_{};
+  std::size_t known_nnz_{};
+  bool sorted_{}, recorded_{};
+};
+
+// The caller has selected the device. On partial submission, drain the stream
+// before any borrowed resource or pinned host destination can be released.
+template <class Work>
+ValidationResult Submit(int device, cudaStream_t stream, SparseEvent& done,
+                        bool readback, std::size_t known_nnz, bool sorted,
+                        Work work) {
+  OutsideCapture(stream);
+  if (done && done.Query().state == SparseCompletion::kPending)
+    return {ValidationCode::kInvalidState};
+  auto event = std::make_unique<Event>(device);
+  event->Create(readback, known_nnz, sorted);
+  try {
+    work(event->host());
+    event->Record(stream);
+  } catch (...) {
+    (void)cudaStreamSynchronize(stream);
+    throw;
+  }
+  done = SparseEvent(std::move(event));
+  return {};
+}
+
 template <typename Work>
 ValidationResult WithInput(void* raw_stream, const SparseTensor& input,
                            Diagnostic* scratch, Work work) {
   try {
     DeviceScope guard(input.device().index());
     auto stream = static_cast<cudaStream_t>(raw_stream);
-    cudaStreamCaptureStatus capture;
-    Check(cudaStreamIsCapturing(stream, &capture));
-    if (capture != cudaStreamCaptureStatusNone)
-      return {ValidationCode::kUnsupportedCapability};
+    OutsideCapture(stream);
     try {
       auto status = Validate(input, stream, scratch);
       if (status) status = work(stream);
@@ -126,5 +189,26 @@ inline void Copy(const Tensor& src, const Tensor& dst, cudaStream_t stream) {
 }
 
 }  // namespace infini::ops::native::nvidia::sparse
+
+namespace infini::ops {
+
+struct NvidiaSparseFixedProvider {
+  using Work = std::function<ValidationResult(cudaStream_t)>;
+  static ValidationResult Bind(SparseFixedPlan& plan, int device,
+                               const Work& work);
+};
+
+template <class Work>
+ValidationResult WithFixedInput(const Handle& handle, const SparseTensor& input,
+                                SparseFixedPlan* plan, Work work) {
+  return native::nvidia::sparse::WithInput(
+      handle.stream(), input, nullptr, [&](cudaStream_t stream) {
+        if (plan)
+          return NvidiaSparseFixedProvider::Bind(*plan, input.device().index(),
+                                                 work);
+        return work(stream);
+      });
+}
+}  // namespace infini::ops
 
 #endif

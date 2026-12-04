@@ -1,6 +1,6 @@
 # GPU1 NVIDIA 原生稀疏算子
 
-`WITH_NVIDIA=ON` 构建为六个算子注册原生 implementation 0。C++ 使用与 CPU 相同的 `CheckedCall` 或 `Prepare / Execute / Finalize`，Python 使用对应的 `infini.ops` 入口。已验证 CUDA 编译、安装、注册和访问设备内存前的错误处理。本次环境中 CUDA 无法枚举 GPU，表中的设备数值行为、内存检查和耗时仍待真机验收。
+`WITH_NVIDIA=ON` 构建为六个算子注册原生 implementation 0。C++ 使用与 CPU 相同的 `CheckedCall` 或 `Prepare / Execute / Finalize`，Python 使用对应的 `infini.ops` 入口。GPU1 阶段验证了 CUDA 编译、安装、注册和访问设备内存前的错误处理。当时的环境无法枚举 GPU。六个同步算子已在后续 GPU2 构建上通过 A100 数值专项和 Compute Sanitizer memcheck。[GPU2 实机验收](18-gpu2-implementation.md#验收)
 
 ## 实现矩阵
 

@@ -11,7 +11,8 @@ class Operator<SparseMm, Device::Type::kNvidia, 0> : public SparseMm {
   using SparseMm::SparseMm;
 
   static bool supports(const SparseTensor& input, const Tensor&,
-                       const std::string&, const Tensor&) {
+                       const std::string&, const Tensor&,
+                       SparseFixedPlan* = nullptr) {
     return input.layout() == TensorLayout::kCsr ||
            input.layout() == TensorLayout::kCoo;
   }
@@ -20,7 +21,8 @@ class Operator<SparseMm, Device::Type::kNvidia, 0> : public SparseMm {
                                        const SparseTensor& input,
                                        const Tensor& mat2,
                                        const std::string& reduce,
-                                       const Tensor& out);
+                                       const Tensor& out,
+                                       SparseFixedPlan* plan = nullptr);
 };
 
 }  // namespace infini::ops

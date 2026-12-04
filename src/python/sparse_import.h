@@ -3,6 +3,7 @@
 
 #include "native/cpu/sparse_validation.h"
 #include "pybind11_utils.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
@@ -163,6 +164,22 @@ class PythonSparseCall {
   }
 
   const Handle& handle() const { return handle_; }
+
+  Handle CurrentHandle() const {
+    Handle current = handle_;
+#ifdef WITH_NVIDIA
+    if (stream_device_) current.set_stream(CurrentStream(*stream_device_));
+#endif
+    return current;
+  }
+
+  void OutsideCapture(const Handle& handle) const {
+#ifdef WITH_NVIDIA
+    if (stream_device_)
+      CheckSparseResult(
+          detail::SparseOutsideCapture(*stream_device_, handle.stream()));
+#endif
+  }
 
   void CheckStream() const {
 #ifdef WITH_NVIDIA

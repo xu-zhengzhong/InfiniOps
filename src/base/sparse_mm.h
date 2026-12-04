@@ -4,11 +4,17 @@
 #include <string>
 
 #include "operator.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
 class SparseMm : public Operator<SparseMm> {
  public:
+  static ValidationResult Prepare(const Handle& handle, const Config& config,
+                                  const SparseTensor& mat1, const Tensor& mat2,
+                                  const std::string& reduce, const Tensor& out,
+                                  SparseFixedPlan& plan);
+
   SparseMm(const SparseTensor& mat1, const Tensor& mat2,
            const std::string& reduce, const Tensor& out) {
     (void)mat1;
@@ -30,7 +36,8 @@ class SparseMm : public Operator<SparseMm> {
   static ValidationResult ValidateSparseSignature(const SparseTensor& mat1,
                                                   const Tensor& mat2,
                                                   const std::string& reduce,
-                                                  const Tensor& out) {
+                                                  const Tensor& out,
+                                                  SparseFixedPlan* = nullptr) {
     if (reduce != "sum") {
       return {ValidationCode::kUnsupportedCapability,
               ValidationComponent::kNone,

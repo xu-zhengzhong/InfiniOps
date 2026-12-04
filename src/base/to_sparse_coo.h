@@ -2,11 +2,17 @@
 #define INFINI_OPS_BASE_TO_SPARSE_COO_H_
 
 #include "operator.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
 class ToSparseCoo : public Operator<ToSparseCoo> {
  public:
+  static ValidationResult Prepare(const Handle& handle, const Config& config,
+                                  const SparseTensor& input,
+                                  const SparseTensor& out,
+                                  SparseFixedPlan& plan);
+
   ToSparseCoo(const SparseTensor& input, const SparseTensor& out) {
     (void)input;
     (void)out;
@@ -16,7 +22,8 @@ class ToSparseCoo : public Operator<ToSparseCoo> {
                   const SparseTensor& out) const = delete;
 
   static ValidationResult ValidateSparseSignature(const SparseTensor& input,
-                                                  const SparseTensor& out) {
+                                                  const SparseTensor& out,
+                                                  SparseFixedPlan* = nullptr) {
     if (input.layout() != TensorLayout::kCsr)
       return {ValidationCode::kUnsupportedCapability,
               ValidationComponent::kLayout,

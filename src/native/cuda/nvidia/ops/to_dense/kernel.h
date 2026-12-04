@@ -10,14 +10,16 @@ class Operator<ToDense, Device::Type::kNvidia, 0> : public ToDense {
  public:
   using ToDense::ToDense;
 
-  static bool supports(const SparseTensor& input, const Tensor&) {
+  static bool supports(const SparseTensor& input, const Tensor&,
+                       SparseFixedPlan* = nullptr) {
     return input.layout() == TensorLayout::kCsr ||
            input.layout() == TensorLayout::kCoo;
   }
 
   static ValidationResult checked_call(const Handle& handle, const Config&,
                                        const SparseTensor& input,
-                                       const Tensor& out);
+                                       const Tensor& out,
+                                       SparseFixedPlan* plan = nullptr);
 };
 
 }  // namespace infini::ops

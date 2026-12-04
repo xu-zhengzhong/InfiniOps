@@ -83,11 +83,12 @@ __global__ void CsrToDense(const I* crow, const I* col, const V* values,
 }
 
 ValidationResult DenseOutput(const Handle& handle, const SparseTensor& input,
-                             const Tensor* rhs, const Tensor& out) {
+                             const Tensor* rhs, const Tensor& out,
+                             SparseFixedPlan* plan) {
   auto status = rhs ? detail::CheckSparseWrites(input, {out}, {*rhs})
                     : detail::CheckSparseWrites(input, {out});
   if (!status) return status;
-  return WithInput(handle.stream(), input, nullptr, [&](cudaStream_t stream) {
+  return WithFixedInput(handle, input, plan, [&](cudaStream_t stream) {
     const auto count = out.numel();
     if (!count) return ValidationResult{};
     const detail::SparseComponents src(input);
@@ -161,24 +162,25 @@ __global__ void Sample(const I* crow, const I* col, const V* values,
 
 ValidationResult Operator<ToDense, Device::Type::kNvidia, 0>::checked_call(
     const Handle& handle, const Config&, const SparseTensor& input,
-    const Tensor& out) {
-  return DenseOutput(handle, input, nullptr, out);
+    const Tensor& out, SparseFixedPlan* plan) {
+  return DenseOutput(handle, input, nullptr, out, plan);
 }
 
 ValidationResult Operator<SparseMm, Device::Type::kNvidia, 0>::checked_call(
     const Handle& handle, const Config&, const SparseTensor& input,
-    const Tensor& rhs, const std::string&, const Tensor& out) {
-  return DenseOutput(handle, input, &rhs, out);
+    const Tensor& rhs, const std::string&, const Tensor& out,
+    SparseFixedPlan* plan) {
+  return DenseOutput(handle, input, &rhs, out, plan);
 }
 
 ValidationResult Operator<ToSparseCoo, Device::Type::kNvidia, 0>::checked_call(
     const Handle& handle, const Config&, const SparseTensor& input,
-    const SparseTensor& out) {
+    const SparseTensor& out, SparseFixedPlan* plan) {
   const detail::SparseComponents src(input), dst(out);
   auto status =
       detail::CheckSparseWrites(input, {*dst.indices, *dst.values}, {}, 1);
   if (!status) return status;
-  return WithInput(handle.stream(), input, nullptr, [&](cudaStream_t stream) {
+  return WithFixedInput(handle, input, plan, [&](cudaStream_t stream) {
     if (input.nnz()) {
       auto launch = [&](auto index) {
         using I = decltype(index);
@@ -197,17 +199,16 @@ ValidationResult Operator<ToSparseCoo, Device::Type::kNvidia, 0>::checked_call(
   });
 }
 
-ValidationResult Operator<SparseSampledAddmm, Device::Type::kNvidia,
-                          0>::checked_call(const Handle& handle, const Config&,
-                                           const SparseTensor& input,
-                                           const Tensor& lhs, const Tensor& rhs,
-                                           double beta, double alpha,
-                                           const SparseTensor& out) {
+ValidationResult
+Operator<SparseSampledAddmm, Device::Type::kNvidia, 0>::checked_call(
+    const Handle& handle, const Config&, const SparseTensor& input,
+    const Tensor& lhs, const Tensor& rhs, double beta, double alpha,
+    const SparseTensor& out, SparseFixedPlan* plan) {
   const detail::SparseComponents src(input), dst(out);
   auto status = detail::CheckSparseWrites(
       input, {*dst.indices, *dst.columns, *dst.values}, {lhs, rhs}, 5);
   if (!status) return status;
-  return WithInput(handle.stream(), input, nullptr, [&](cudaStream_t stream) {
+  return WithFixedInput(handle, input, plan, [&](cudaStream_t stream) {
     Copy(*src.indices, *dst.indices, stream);
     Copy(*src.columns, *dst.columns, stream);
     if (input.nnz()) {

@@ -1,5 +1,8 @@
-"""GPU1 installation and numerical tests for the native NVIDIA sparse provider."""
+"""Installation, numerical and execution tests for the native NVIDIA sparse provider."""
 
+import gc
+import os
+import weakref
 from pathlib import Path
 
 import pytest
@@ -45,6 +48,19 @@ def test_installed_registration():
         assert getattr(ops, name).active_implementation_indices("nvidia") == [0]
 
 
+def test_installed_plan_api():
+    for name in ("to_dense", "sparse_mm", "to_sparse_coo", "sparse_sampled_addmm"):
+        assert callable(getattr(ops, f"prepare_{name}"))
+    assert hasattr(ops.SparseSubmission, "wait_stream")
+    x = torch.sparse_coo_tensor(
+        torch.tensor([[0], [0]]), torch.tensor([2.0]), (1, 1), check_invariants=False
+    )
+    out = torch.full((1, 1), -7.0)
+    with pytest.raises(NotImplementedError, match="UnsupportedCapability"):
+        ops.prepare_to_dense(x, out)
+    assert out.item() == -7.0
+
+
 @pytest.fixture(scope="module")
 def cpp_consumer(tmp_path_factory):
     tmp_path = tmp_path_factory.mktemp("sparse_nvidia_cpp")
@@ -52,9 +68,10 @@ def cpp_consumer(tmp_path_factory):
     (tmp_path / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.18)\nproject(sparse_consumer LANGUAGES CXX)\n"
         "find_package(InfiniOps CONFIG REQUIRED)\n"
+        "find_package(Threads REQUIRED)\n"
         f'add_executable(consumer "{source.resolve()}")\n'
         "target_compile_features(consumer PRIVATE cxx_std_17)\n"
-        "target_link_libraries(consumer PRIVATE InfiniOps::infiniops)\n"
+        "target_link_libraries(consumer PRIVATE InfiniOps::infiniops Threads::Threads)\n"
     )
     build = tmp_path / "build"
     _run(
@@ -313,3 +330,202 @@ def test_sampled_overflow_before_add(cuda_stream, dtype):
         x, lhs, torch.ones_like(lhs), 1, torch.finfo(dtype).max, out
     )
     check(out.values(), [float("nan")])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "operation,index",
+    [
+        (op, index)
+        for op in ("to_dense", "sparse_mm", "to_sparse_coo", "sparse_sampled_addmm")
+        for index in (torch.int32, torch.int64)
+    ]
+    + [("to_dense", None), ("sparse_mm", None)],
+)
+def test_fixed_plan_and_enclosing_capture(cuda_stream, operation, index, dtype):
+    if index is None:
+        x = coo([[1, 0, 0], [0, 1, 1]], [3, -1, 3], (2, 2), dtype)
+        values = x._values()
+    else:
+        x = csr([0, 1, 2], [1, 0], [2, 3], (2, 2), index, dtype)
+        values = x.values()
+    if operation == "to_sparse_coo":
+        out = coo([[-1, -1], [-1, -1]], [-7, -7], (2, 2), dtype, coalesced=True)
+        observed = out.values()
+        args, first, second = (x, out), [2, 3], [4, 6]
+    elif operation == "sparse_sampled_addmm":
+        out = csr([-1, -1, -1], [-1, -1], [-7, -7], (2, 2), index, dtype)
+        observed = out.values()
+        args = (
+            x,
+            torch.eye(2, device="cuda", dtype=dtype),
+            torch.ones(2, 2, device="cuda", dtype=dtype),
+            1,
+            1,
+            out,
+        )
+        first, second = [3, 4], [5, 7]
+    elif operation == "sparse_mm":
+        observed = torch.full((2, 1), -7.0, device="cuda", dtype=dtype)
+        args = (x, torch.tensor([[1], [2]], device="cuda", dtype=dtype), "sum", observed)
+        first, second = [[4], [3]], [[8], [6]]
+    else:
+        observed = torch.full((2, 2), -7.0, device="cuda", dtype=dtype)
+        args, first, second = (x, observed), [[0, 2], [3, 0]], [[0, 4], [6, 0]]
+
+    plan = getattr(ops, f"prepare_{operation}")(*args, implementation_index=0)
+    assert torch.all(observed == -7)
+    plan.execute().wait()
+    check(observed, first)
+    if operation == "to_sparse_coo":
+        check(out.indices(), [[0, 1], [1, 0]])
+    elif operation == "sparse_sampled_addmm":
+        check(out.crow_indices(), [0, 1, 2])
+        check(out.col_indices(), [1, 0])
+
+    if expected := os.getenv("INFINI_TEST_SPARSE_CAPTURE"):
+        assert plan.can_capture == (expected == "1")
+    graph = torch.cuda.CUDAGraph()
+    published = torch.empty_like(observed)
+    with torch.cuda.graph(graph, stream=cuda_stream):
+        observed.zero_()
+        if plan.can_capture:
+            plan.capture()
+        else:
+            with pytest.raises(NotImplementedError, match="UnsupportedCapability"):
+                plan.capture()
+        published.copy_(observed)
+    values.mul_(2)
+    graph.replay()
+    if plan.can_capture:
+        check(published, second)
+    else:
+        check(published, torch.zeros_like(published, device="cpu"))
+    plan.execute().wait()
+    check(observed, second)
+
+
+def test_fixed_plan_rejects_stale_structure_and_rebinds(cuda_stream):
+    x = coo([[0, 0], [0, 1]], [2, 3], (1, 2))
+    out = torch.empty((1, 2), device="cuda")
+    plan = ops.prepare_to_dense(x, out)
+    x._values().mul_(2)
+    plan.execute().wait()
+    check(out, [[4, 6]])
+    x._indices()[1, 0] = 1
+    with pytest.raises(RuntimeError, match="StaleStructure"):
+        plan.execute()
+    ops.prepare_to_dense(x, out).execute().wait()
+    check(out, [[0, 10]])
+    plan = ops.prepare_to_dense(x, out)
+    out.resize_(2, 1)
+    with pytest.raises(RuntimeError, match="StaleStructure"):
+        plan.execute()
+
+
+def test_cross_stream_join_and_python_owners(cuda_stream):
+    x = csr([0, 1, 2], [1, 0], [2, 3], (2, 2))
+    rhs = torch.zeros((2, 8), device="cuda")
+    outputs = [torch.empty_like(rhs), torch.empty_like(rhs)]
+    plans = [ops.prepare_sparse_mm(x, rhs, "sum", out) for out in outputs]
+    refs = [weakref.ref(x), weakref.ref(rhs)]
+    consumers = [torch.cuda.Stream(), torch.cuda.Stream()]
+    torch.cuda._sleep(2_000_000)
+    rhs.fill_(4)
+    produced = cuda_stream.record_event()
+    submissions = []
+    for stream, plan in zip(consumers, plans):
+        with torch.cuda.stream(stream):
+            stream.wait_event(produced)
+            submissions.append(plan.execute())
+    del plan, plans, x, rhs
+    gc.collect()
+    assert all(ref() is not None for ref in refs)
+    # Allocate on the producer while both nondefault consumers own the inputs.
+    pressure = [torch.empty_like(outputs[0]).fill_(-7) for _ in range(128)]
+    for submission in submissions:
+        submission.wait_stream()
+    total = outputs[0] + outputs[1]
+    del submission, submissions, pressure
+    gc.collect()
+    check(total, [[16] * 8, [24] * 8])
+    assert all(ref() is None for ref in refs)
+
+
+@pytest.mark.parametrize("sorted_input", [False, True])
+def test_async_dynamic_join_workspace_and_drop_builder(cuda_stream, sorted_input):
+    x = (
+        coo([[0, 1], [0, 1]], [2, 0], (3, 2), coalesced=True)
+        if sorted_input
+        else coo([[1, 0, 1], [1, 0, 1]], [3, 2, -3], (3, 2))
+    )
+    first, second = ops.prepare_coalesce(x), ops.prepare_to_sparse_csr(x)
+    size = max(b.requirements["workspace"][0] for b in (first, second))
+    workspace = torch.empty(size, dtype=torch.uint8, device="cuda")
+    ready = cuda_stream.record_event()
+    with torch.cuda.stream(torch.cuda.Stream()):
+        torch.cuda.current_stream().wait_event(ready)
+        first.execute(workspace=workspace, asynchronous=True)
+    second_stream = torch.cuda.Stream()
+    with torch.cuda.stream(second_stream):
+        first.wait_stream()
+        second.execute(workspace=workspace, asynchronous=True)
+    del workspace, x
+    gc.collect()
+    dense_coo = first.finalize()
+    sparse_csr = second.finalize()
+    assert first.query() and second.query()
+    del first, second
+    gc.collect()
+    check(dense_coo.indices(), [[0, 1], [0, 1]])
+    check(dense_coo.values(), [2, 0])
+    check(sparse_csr.crow_indices(), [0, 1, 2, 2])
+    check(sparse_csr.col_indices(), [0, 1])
+    check(sparse_csr.values(), [2, 0])
+
+
+@pytest.mark.parametrize("sorted_input", [False, True])
+def test_async_dynamic_failure_and_retry(cuda_stream, sorted_input):
+    with torch.inference_mode():
+        x = coo([[0, 0], [0, 1]], [2, 3], (1, 2), coalesced=sorted_input)
+        builder = ops.prepare_coalesce(x)
+        coords = torch.full((4,), -9, dtype=torch.int64, device="cuda")
+        values = torch.full((2,), -9.0, device="cuda")
+        x._indices()[0, 0] = -1
+        builder.execute(indices=coords, values=values, asynchronous=True)
+        with pytest.raises(IndexError, match="IndexOutOfBounds"):
+            builder.finalize()
+        check(coords, [-9] * 4)
+        check(values, [-9] * 2)
+        x._indices()[0, 0] = 0
+        builder.execute(indices=coords, values=values, asynchronous=True)
+        del builder
+        gc.collect()
+        check(coords, [0, 0, 0, 1])
+        check(values, [2, 3])
+
+
+def test_dynamic_capture_rejects_before_allocation_or_publication(
+    cuda_stream, monkeypatch
+):
+    x = coo([[0, 0], [0, 1]], [2, 3], (1, 2))
+    builder = ops.prepare_to_sparse_csr(x)
+    builder.execute(asynchronous=True)
+    graph = torch.cuda.CUDAGraph()
+    marker = torch.zeros(1, device="cuda")
+    with torch.cuda.graph(graph, stream=cuda_stream), monkeypatch.context() as patch:
+        patch.setattr(
+            torch, "empty", lambda *a, **kw: pytest.fail("allocated during capture")
+        )
+        for action in (
+            lambda: ops.prepare_coalesce(x),
+            lambda: builder.execute(asynchronous=True),
+            builder.query,
+            builder.finalize,
+        ):
+            with pytest.raises(NotImplementedError, match="UnsupportedCapability"):
+                action()
+        marker.fill_(1)
+    graph.replay()
+    check(marker, [1])
+    check(builder.finalize().values(), [2, 3])

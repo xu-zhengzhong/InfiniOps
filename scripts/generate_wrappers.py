@@ -42,6 +42,12 @@ _INDENTATION = "  "
 _OP_NAMESPACE_PREFIXES = ("special", "linalg", "fft")
 
 _DYNAMIC_SPARSE_OUTPUTS = {"coalesce", "to_sparse_csr"}
+_FIXED_SPARSE_OUTPUTS = {
+    "to_dense",
+    "sparse_mm",
+    "to_sparse_coo",
+    "sparse_sampled_addmm",
+}
 
 
 def _op_namespace_parts(op_name):
@@ -727,13 +733,28 @@ def _generate_pybind11(operator):
                 expr = f"PythonSparseCall::AttributeType({expr}, {position})"
             arguments.append(expr)
 
-        return f"""  m.def("{op_name}", []({_generate_params(call, typed_layouts=True)}, std::optional<std::uintptr_t> stream, std::optional<std::size_t> implementation_index) {{
+        parameters = _generate_params(call, typed_layouts=True)
+        keywords = f'{_generate_py_args(call)}, py::kw_only(), py::arg("stream") = py::none(), py::arg("implementation_index") = py::none()'
+        binding = f"""  m.def("{op_name}", []({parameters}, std::optional<std::uintptr_t> stream, std::optional<std::size_t> implementation_index) {{
     [[maybe_unused]] HostRangeScope host_range_binding_body{{HostRangeLayer::kBindingBody}};
     Config config;
     if (implementation_index) config.set_implementation_index(*implementation_index);
     PythonSparseCall {importer}(stream);
     CheckSparseResult(generated_dispatch::CheckedCall{symbol_name}({importer}.handle(), config, {", ".join(arguments)}));
-  }}, {_generate_py_args(call)}, py::kw_only(), py::arg("stream") = py::none(), py::arg("implementation_index") = py::none());"""
+  }}, {keywords});"""
+        if _fixed_sparse_call(op_name, call):
+            binding += f"""
+  BindSparseFixedPlan(m);
+  m.def("prepare_{op_name}", []({parameters}, std::optional<std::uintptr_t> stream, std::optional<std::size_t> implementation_index) {{
+    Config config;
+    if (implementation_index) config.set_implementation_index(*implementation_index);
+    auto owner = std::make_shared<PythonSparseFixedPlan>(stream);
+    auto& {importer} = *owner;
+    CheckSparseResult(Self::Prepare({importer}.handle(), config, {", ".join(arguments)}, owner->plan()));
+    owner->RememberStructure();
+    return owner;
+  }}, {keywords});"""
+        return binding
 
     def _generate_call(op_name, call, method=True, supports_triton_config=False):
         typed_layouts = layout_aware and not method
@@ -894,6 +915,8 @@ def _generate_pybind11(operator):
     if op_name in _DYNAMIC_SPARSE_OUTPUTS:
         sparse_include = '\n#include "python/sparse_output_builder.h"'
         callers = f'  BindSparseOutput<Self>(m, "{op_name}");'
+    elif op_name in _FIXED_SPARSE_OUTPUTS and layout_aware:
+        sparse_include = '\n#include "python/sparse_fixed_plan.h"'
 
     return f"""#ifndef INFINI_OPS_BINDINGS_{op_name.upper()}_H_
 #define INFINI_OPS_BINDINGS_{op_name.upper()}_H_
@@ -1326,18 +1349,42 @@ namespace infini::ops::generated_dispatch {{
 """
 
 
-def _sparse_prepare_definition(name):
-    op = _op_class_name(name)
+def _fixed_sparse_call(name, call):
+    if name not in _FIXED_SPARSE_OUTPUTS:
+        return False
+    kinds = [_argument_type(arg.type.spelling).leaf for arg in call.get_arguments()]
+    return kinds[0] == "SparseTensor" and (name != "sparse_mm" or kinds[1] == "Tensor")
 
-    return f"""ValidationResult {op}::Prepare(const Handle& handle, const Config& config,
+
+def _sparse_prepare_definitions(operator):
+    name = operator.name
+    op = _op_class_name(name)
+    if name in _DYNAMIC_SPARSE_OUTPUTS:
+        return [
+            f"""ValidationResult {op}::Prepare(const Handle& handle, const Config& config,
     const SparseTensor& input, const SparsePrepareOptions& options, SparseOutputPlan& plan) {{
   return plan.Prepare<{op}>(handle, config, input, options);
 }}"""
+        ]
+    definitions = []
+    for call in operator.calls:
+        if _fixed_sparse_call(name, call):
+            args = list(call.get_arguments())
+            params = ", ".join(
+                f"const {_argument_type(a.type.spelling).cpp}& {a.spelling}"
+                for a in args
+            )
+            values = ", ".join(a.spelling for a in args)
+            definitions.append(f"""ValidationResult {op}::Prepare(const Handle& handle, const Config& config,
+    {params}, SparseFixedPlan& plan) {{
+  return plan.Prepare<{op}>(handle, config, {values});
+}}""")
+    return definitions
 
 
-def _generate_generated_dispatch_source(impl_paths, definitions, dynamic_ops=()):
+def _generate_generated_dispatch_source(impl_paths, definitions, prepares=()):
     impl_includes = "\n".join(f'#include "{impl_path}"' for impl_path in impl_paths)
-    prepare = "\n".join(_sparse_prepare_definition(name) for name in dynamic_ops)
+    prepare = "\n".join(prepares)
     if prepare:
         prepare = f"""
 #if !defined(INFINI_OPS_USE_OPERATOR_CALL_INSTANTIATIONS)
@@ -1570,8 +1617,7 @@ def _generate_operator_call_instantiation_entries(operator):
         + "\n};"
     )
     definitions.extend(dict.fromkeys(factory_definitions))
-    if operator.name in _DYNAMIC_SPARSE_OUTPUTS:
-        definitions.append(_sparse_prepare_definition(operator.name))
+    definitions.extend(_sparse_prepare_definitions(operator))
 
     return declarations, definitions
 
@@ -1954,6 +2000,7 @@ def _generate_op_artifacts(item):
         "legacy_c_header": legacy_c_header,
         "dispatch_declarations": dispatch_declarations,
         "dispatch_definitions": dispatch_definitions,
+        "sparse_prepares": _sparse_prepare_definitions(operator),
         "call_instantiation_declarations": call_instantiation_declarations,
         "call_instantiation_definitions": call_instantiation_definitions,
         "impl_paths": impl_paths,
@@ -2248,13 +2295,13 @@ if __name__ == "__main__":
             for artifact in batch
             for definition in artifact["dispatch_definitions"]
         ]
-        dynamic_ops = [
-            artifact["op_name"]
+        prepares = [
+            definition
             for artifact in batch
-            if artifact["op_name"] in _DYNAMIC_SPARSE_OUTPUTS
+            for definition in artifact["sparse_prepares"]
         ]
         dispatch_source = _generate_generated_dispatch_source(
-            impl_paths, definitions, dynamic_ops
+            impl_paths, definitions, prepares
         )
         dispatch_source_path = (
             _BINDINGS_DIR / f"generated_dispatch_{dispatch_batch_index}.cc"

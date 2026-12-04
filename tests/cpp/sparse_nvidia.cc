@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <thread>
 
 using namespace infini::ops;
 using Code = ValidationCode;
@@ -50,6 +51,19 @@ int main(int argc, char**) {
   missing.set_implementation_index(8);
   CHECK(ToDense::CheckedCall(handle, missing, *input, alias).code ==
         Code::kUnsupportedImplementation);
+  SparseFixedPlan fixed;
+  SparseEvent done;
+  CHECK(done.Query().error.code == Code::kInvalidState);
+  CHECK(fixed.Execute(handle, done).code == Code::kInvalidState);
+  CHECK(ToDense::Prepare(handle, config, *input, alias, fixed).code ==
+        Code::kAliasing);
+  CHECK(ToDense::Prepare(handle, missing, *input, alias, fixed).code ==
+        Code::kUnsupportedImplementation);
+  const Tensor wrong_shape{&value, {1, 2}, f32, gpu};
+  CHECK(ToDense::Prepare(handle, config, *input, wrong_shape, fixed).code ==
+        Code::kInvalidMetadata);
+  fixed.Invalidate();
+  CHECK(fixed.Capture(handle).code == Code::kStaleStructure);
   if (argc == 1) return 0;
 
   cudaStream_t stream;
@@ -84,6 +98,78 @@ int main(int argc, char**) {
   cudaGraph_t graph;
   CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess);
   CHECK(cudaGraphDestroy(graph) == cudaSuccess);
+
+  CHECK(ToDense::Prepare(handle, config, *input, dense, fixed));
+  cudaStream_t other;
+  CHECK(cudaStreamCreateWithFlags(&other, cudaStreamNonBlocking) ==
+        cudaSuccess);
+  Handle consumer;
+  consumer.set_stream(other);
+  CHECK(fixed.Execute(consumer, done));
+  CHECK(done.WaitOn(handle));
+  CHECK(cudaMemcpyAsync(result.data(), out, sizeof(result),
+                        cudaMemcpyDeviceToHost, stream) == cudaSuccess);
+  CHECK(cudaStreamSynchronize(stream) == cudaSuccess && result[1] == 3);
+  CHECK(done.Query() && done.Wait());
+
+  CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) ==
+        cudaSuccess);
+  CHECK(fixed.Execute(handle, done).code == Code::kUnsupportedCapability);
+#ifdef INFINI_OPS_EXPERIMENTAL_SPARSE_CAPTURE
+  CHECK(fixed.can_capture());
+  CHECK(fixed.Capture(handle));
+  CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess);
+  cudaGraphExec_t replay;
+  CHECK(cudaGraphInstantiate(&replay, graph, nullptr, nullptr, 0) ==
+        cudaSuccess);
+  entries[0] = 11;
+  CHECK(cudaMemcpyAsync(values, entries.data(), sizeof(entries),
+                        cudaMemcpyHostToDevice, stream) == cudaSuccess);
+  CHECK(cudaGraphLaunch(replay, stream) == cudaSuccess);
+  CHECK(cudaMemcpyAsync(result.data(), out, sizeof(result),
+                        cudaMemcpyDeviceToHost, stream) == cudaSuccess);
+  CHECK(cudaStreamSynchronize(stream) == cudaSuccess && result[0] == 0 &&
+        result[1] == 10);
+  CHECK(cudaGraphExecDestroy(replay) == cudaSuccess &&
+        cudaGraphDestroy(graph) == cudaSuccess);
+#else
+  CHECK(!fixed.can_capture());
+  CHECK(fixed.Capture(handle).code == Code::kUnsupportedCapability);
+  CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess &&
+        cudaGraphDestroy(graph) == cudaSuccess);
+  entries[0] = 11;
+  CHECK(cudaMemcpyAsync(values, entries.data(), sizeof(entries),
+                        cudaMemcpyHostToDevice, stream) == cudaSuccess);
+#endif
+
+  // Reuse the same index addresses for a new structure only after all readers.
+  fixed.Invalidate();
+  coords[2] = 0;
+  CHECK(cudaMemcpyAsync(indices, coords.data(), sizeof(coords),
+                        cudaMemcpyHostToDevice, stream) == cudaSuccess);
+  CHECK(fixed.Execute(handle, done).code == Code::kStaleStructure);
+  CHECK(ToDense::Prepare(handle, config, *input, dense, fixed));
+  CHECK(fixed.Execute(handle, done));
+  CHECK(done.WaitOn(consumer));
+  CHECK(cudaMemcpyAsync(result.data(), out, sizeof(result),
+                        cudaMemcpyDeviceToHost, other) == cudaSuccess);
+  CHECK(cudaStreamSynchronize(other) == cudaSuccess && result[0] == 11 &&
+        result[1] == -1);
+  bool restored = false;
+  std::thread release([&] {
+    int count{}, device{};
+    if (cudaGetDeviceCount(&count) != cudaSuccess) return;
+    const int previous = count > 1 ? 1 : 0;
+    if (cudaSetDevice(previous) != cudaSuccess) return;
+    infini::rt::set_runtime_device_type(Device::Type::kCpu);
+    done = {};
+    fixed.Invalidate();
+    restored = cudaGetDevice(&device) == cudaSuccess && device == previous &&
+               infini::rt::runtime_device_type() == Device::Type::kCpu;
+  });
+  release.join();
+  CHECK(restored);
+  CHECK(cudaStreamDestroy(other) == cudaSuccess);
   CHECK(cudaFree(out) == cudaSuccess);
   CHECK(cudaFree(values) == cudaSuccess);
   CHECK(cudaFree(indices) == cudaSuccess);

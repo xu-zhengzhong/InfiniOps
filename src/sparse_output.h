@@ -4,6 +4,7 @@
 #include <atomic>
 
 #include "operator.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
@@ -46,17 +47,6 @@ struct SparsePrepareOptions {
   bool capture{false};
 };
 
-enum class SparseCompletion { kPending, kSuccess, kFailed };
-
-struct [[nodiscard]] SparseFinalizeResult {
-  SparseCompletion state;
-  ValidationResult error;
-
-  constexpr explicit operator bool() const {
-    return state == SparseCompletion::kSuccess;
-  }
-};
-
 // Caller-owned, naturally aligned host object. Inspect the payload only after
 // completion and finish consuming it before allowing another execution.
 struct SparseResultMetadata {
@@ -82,6 +72,9 @@ struct SparseOutputProvider;
 class SparseOutputPlan {
  public:
   SparseOutputPlan() = default;
+  ~SparseOutputPlan() {
+    if (done_) (void)Poll(true);
+  }
 
   SparseOutputPlan(const SparseOutputPlan&) = delete;
 
@@ -96,6 +89,23 @@ class SparseOutputPlan {
       SparseResultMetadata* result,
       std::size_t result_bytes = sizeof(SparseResultMetadata)) noexcept;
 
+  // Execute on handle.stream(). The caller owns the input, buffers, workspace
+  // and host result slot until this plan observes completion. Serialize its
+  // API.
+  ValidationResult ExecuteAsync(
+      const Handle& handle, const SparseOutputBuffer& out,
+      SparseWorkspace workspace, SparseResultMetadata* result,
+      std::size_t result_bytes = sizeof(SparseResultMetadata)) noexcept;
+
+  SparseFinalizeResult Query() const { return Poll(false); }
+  SparseFinalizeResult Wait() const { return Poll(true); }
+  ValidationResult WaitOn(const Handle& consumer) const {
+    if (done_) return done_.WaitOn(consumer);
+    const auto result = Query();
+    if (result.state == SparseCompletion::kPending)
+      return {ValidationCode::kInvalidState};
+    return result.error;
+  }
   SparseFinalizeResult Finalize(std::optional<SparseTensor>& view) const;
 
  private:
@@ -108,10 +118,13 @@ class SparseOutputPlan {
   ValidationResult Prepare(const Handle& handle, const Config& config,
                            const SparseTensor& input,
                            const SparsePrepareOptions& options) {
+    if (done_ && Poll(false).state == SparseCompletion::kPending)
+      return {ValidationCode::kInvalidState};
     input_.reset();
     output_.reset();
     result_ = nullptr;
     kernel_ = nullptr;
+    async_kernel_ = nullptr;
     requirements_ = {};
     submission_ = {ValidationCode::kInvalidState};
     if (options.capture ||
@@ -128,7 +141,20 @@ class SparseOutputPlan {
   using Kernel = ValidationResult (*)(void*, const SparseTensor&,
                                       const SparseOutputBuffer&,
                                       SparseBufferSpan, std::size_t&);
+  using AsyncKernel = ValidationResult (*)(void*, const SparseTensor&,
+                                           const SparseOutputBuffer&,
+                                           SparseBufferSpan, SparseEvent&);
+  ValidationResult Submit(void* stream, bool async,
+                          const SparseOutputBuffer& out,
+                          SparseWorkspace workspace,
+                          SparseResultMetadata* result,
+                          std::size_t result_bytes) noexcept;
+  SparseFinalizeResult Poll(bool wait) const;
+  void Complete(ValidationResult status, std::size_t actual) const;
+
   Kernel kernel_{};
+  AsyncKernel async_kernel_{};
+  mutable SparseEvent done_;
   void* stream_{};
   std::optional<SparseTensor> input_;
   TensorLayout layout_{TensorLayout::kCoo};

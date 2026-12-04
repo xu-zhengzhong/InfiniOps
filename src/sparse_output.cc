@@ -74,12 +74,38 @@ ValidationResult SparseOutputPlan::Execute(const SparseOutputBuffer& out,
                                            SparseWorkspace workspace,
                                            SparseResultMetadata* result,
                                            std::size_t result_bytes) noexcept {
+  return Submit(stream_, false, out, workspace, result, result_bytes);
+}
+
+ValidationResult SparseOutputPlan::ExecuteAsync(
+    const Handle& handle, const SparseOutputBuffer& out,
+    SparseWorkspace workspace, SparseResultMetadata* result,
+    std::size_t result_bytes) noexcept {
+  return Submit(handle.stream(), true, out, workspace, result, result_bytes);
+}
+
+ValidationResult SparseOutputPlan::Submit(void* stream, bool async,
+                                          const SparseOutputBuffer& out,
+                                          SparseWorkspace workspace,
+                                          SparseResultMetadata* result,
+                                          std::size_t result_bytes) noexcept {
+  if (done_ && Poll(false).state == SparseCompletion::kPending)
+    return {Code::kInvalidState};  // Preserve the in-flight publication.
   result_ = nullptr;
   output_.reset();
-  if (!kernel_) return submission_ = {Code::kInvalidState};
+  if (!kernel_ && !async_kernel_) return submission_ = {Code::kInvalidState};
+  if (async && !async_kernel_)
+    return submission_ = {Code::kUnsupportedCapability};
   submission_ = CheckResources(*input_, layout_, requirements_, out, workspace,
                                {result, result_bytes});
   if (!submission_) return submission_;
+#ifdef WITH_NVIDIA
+  if (input_->device().type() == Device::Type::kNvidia) {
+    submission_ =
+        detail::SparseOutsideCapture(input_->device().index(), stream);
+    if (!submission_) return submission_;
+  }
+#endif
 
   auto state = result->state.load();
   do {
@@ -94,33 +120,61 @@ ValidationResult SparseOutputPlan::Execute(const SparseOutputBuffer& out,
   std::size_t actual = 0;
   ValidationResult status;
   try {
-    status = kernel_(stream_, *input_, out, workspace.storage, actual);
+    if (async_kernel_) {
+      status = async_kernel_(stream, *input_, out, workspace.storage, done_);
+      if (status && !done_) status = {Code::kExecutionFailure};
+      if (status) {
+        if (!async) (void)Poll(true);
+        return {};
+      }
+    } else {
+      status = kernel_(stream, *input_, out, workspace.storage, actual);
+    }
   } catch (const std::bad_alloc&) {
     status = {Code::kAllocationFailure};
   } catch (...) {
     status = {Code::kExecutionFailure};
   }
+  Complete(status, actual);
+  if (async && !status) return submission_ = status;
+  return {};
+}
+
+void SparseOutputPlan::Complete(ValidationResult status,
+                                std::size_t actual) const {
   if (status && actual > requirements_.nnz_upper_bound)
     status = {Code::kInsufficientCapacity};
-  result->actual_nnz = status ? actual : 0;
-  result->error = status;
-  result->state.store(status ? SparseCompletion::kSuccess
-                             : SparseCompletion::kFailed);
-  return {};  // Submission succeeded. Finalize reports the completion status.
+  result_->actual_nnz = status ? actual : 0;
+  result_->error = status;
+  result_->state.store(status ? SparseCompletion::kSuccess
+                              : SparseCompletion::kFailed);
+}
+
+SparseFinalizeResult SparseOutputPlan::Poll(bool wait) const {
+  using State = SparseCompletion;
+  if (!submission_) return {State::kFailed, submission_};
+  if (!result_ || !output_) return {State::kFailed, {Code::kInvalidState}};
+  if (done_) {
+    std::size_t actual{};
+    auto completion = wait ? done_.Wait(&actual) : done_.Query(&actual);
+    if (completion.state == State::kPending) return completion;
+    done_ = {};
+    Complete(completion.error, actual);
+  }
+  const auto state = result_->state.load();
+  if (state == State::kPending) return {State::kPending, {}};
+  if (generation_ != result_->generation)
+    return {State::kFailed, {Code::kInvalidState}};
+  if (state == State::kFailed) return {state, result_->error};
+  return {State::kSuccess, {}};
 }
 
 SparseFinalizeResult SparseOutputPlan::Finalize(
     std::optional<SparseTensor>& view) const {
   using State = SparseCompletion;
   view.reset();
-  if (!submission_) return {State::kFailed, submission_};
-  if (!result_ || !output_) return {State::kFailed, {Code::kInvalidState}};
-  const auto state = result_->state.load();
-  if (state == State::kPending) return {State::kPending, {}};
-  if (generation_ != result_->generation)
-    return {State::kFailed, {Code::kInvalidState}};
-  if (state == State::kFailed) return {state, result_->error};
-
+  const auto completion = Query();
+  if (!completion) return completion;
   const auto& out = *output_;
   const auto n = result_->actual_nnz;
   if (n > requirements_.nnz_upper_bound)
@@ -150,7 +204,8 @@ ValidationResult detail::MakeSparseOutputView(
 ValidationResult detail::SparseOutputProvider::Bind(
     const SparseTensor& input, TensorLayout layout, SparseOutputPlan* plan,
     SparseOutputPlan::Kernel kernel, void* stream,
-    SparseBufferRequirement workspace, bool copies_result, Inspect inspect) {
+    SparseBufferRequirement workspace, bool copies_result, Inspect inspect,
+    SparseOutputPlan::AsyncKernel async_kernel) {
   if (!plan) return {Code::kNullData};
   const auto n = input.nnz();
   const bool csr = layout == TensorLayout::kCsr;
@@ -186,6 +241,7 @@ ValidationResult detail::SparseOutputProvider::Bind(
   plan->layout_ = layout;
   plan->stream_ = stream;
   plan->kernel_ = kernel;
+  plan->async_kernel_ = async_kernel;
   return {};
 }
 

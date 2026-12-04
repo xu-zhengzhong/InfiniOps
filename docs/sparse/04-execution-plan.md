@@ -32,8 +32,8 @@ P1 是可独立演示的里程碑；P2 完成后才满足本文定义的 CPU 最
 | OP5 | `src/sparse_output.h`、`src/native/cpu/`、`src/python/sparse_output_builder.h` | **已完成**。Coalesce、ToSparseCsr 使用三阶段动态输出，ToSparseCoo 写入精确大小的 COO | OP4。容量、紧凑打包、失败发布和 Python 所有权见 [验收记录](14-op5-implementation.md) |
 | OP6 | `src/base/sparse_sampled_addmm.h`、`scripts/torch_ops.yaml`、专用 CPU provider | **已完成**。CSR sampled_addmm 按存储坐标计算，保留索引宽度和显式零，旧 dense 入口给出迁移提示 | OP2、OP4。固定输出、特殊值、Torch 注册与 P2 回归见 [验收记录](15-op6-implementation.md) |
 | AT1 | `src/torch/sparse_tensor.h`、`src/torch/ops/` 手写 provider、`scripts/generate_torch_ops.py` | **已完成**。六个 CPU 算子在 slot 8 借用稀疏组件，在 stream guard 内调用 ATen 并写回调用方缓冲 | OP3–OP6。slot 0/8 注册、R07 强制重分配和失败后重试见 [AT1 验收](16-at1-implementation.md) |
-| GPU1 | `src/native/cuda/nvidia/`、Ops CMake、同步 Python 桥接 | **原生 slot 0 已实现，设备验收待真机**。COO/CSR 校验、六个算子、动态 workspace 和索引宽度边界 | P2。CUDA 编译、安装和主机拒绝路径已验证。[实现矩阵与复验命令](17-gpu1-implementation.md) |
-| GPU2 | `src/handle.h` / plan 集成、Python owner 适配；RT 现有通用资源能力按需补齐 | 跨 stream、资源回收、结构 plan、固定结构 capture 能力 | GPU1；启用 ATen provider 时额外依赖 AT1；仅经验证的 provider 声明 capture-safe |
+| GPU1 | `src/native/cuda/nvidia/`、Ops CMake、同步 Python 桥接 | **原生 slot 0 已通过 A100 验收**。COO/CSR 校验、六个算子、动态 workspace 和索引宽度边界 | P2。同步设备专项在 GPU2 构建上通过。[实现矩阵](17-gpu1-implementation.md)、[设备验证](18-gpu2-implementation.md#验收) |
+| GPU2 | `src/sparse_execution.h`、`src/sparse_output.*`、原生 NVIDIA 和 Python 桥接 | **原生 slot 0 已通过 A100 验收**。固定结构 plan、跨 stream 完成事件、动态结果发布与资源回收 | GPU1。固定输出的外层图捕获已在实验构建验证，默认关闭。[接口、生命周期与验收](18-gpu2-implementation.md) |
 | EXT1 | RT sparse 表示、Ops layout contract/转换/provider/测试 | CSC、block、hybrid、batch 分批 PR | P3；按单独特性矩阵验收 |
 
 推荐 PR 主线：D0 → RT1/RT2/RT3 → OP1/OP2 → OP3/OP4 → OP5/OP6 → GPU1/GPU2 → EXT1。AT1 是 P2 后的可选 provider 分支；PyTorch 参考测试与启用 ATen provider 是不同要求。OP1 和 OP2 可在 RT 头接口稳定后并行；用同一个配套 RT 安装前缀集成，不能让生成器针对尚未合并的类型发布到用户构建。
@@ -70,7 +70,7 @@ sparse×sparse 的符号/数值两阶段输出、softmax 对隐式元素的特�
 
 ## 初始能力矩阵
 
-下表标出 P1 和 P2 已验证的 CPU 能力。NVIDIA 列列出 GPU1 实现范围，设备数值仍待真机验收。D0 冻结的 P2 限制为二维、连续组件、无 batch/hybrid、实数 float32/64。稠密操作数和输出也须连续，负步长会被拒绝，所有值类型一致。
+下表列出 P1、P2 已验证的 CPU 能力，以及 GPU1、GPU2 已在 A100 上验证的 NVIDIA 原生能力。D0 冻结的 P2 限制为二维、连续组件、无 batch/hybrid、实数 float32/64。稠密操作数和输出也须连续，负步长会被拒绝，所有值类型一致。
 
 | 能力 | CPU P2 | NVIDIA P3 | 其他加速器 |
 | --- | --- | --- | --- |
@@ -80,8 +80,9 @@ sparse×sparse 的符号/数值两阶段输出、softmax 对隐式元素的特�
 | Coalesce / COO↔CSR | 已验证 float32/64，输出 int64 索引，CSR 输入接受 int32/64 | CUB 稳定排序与分组，caller-owned workspace | 未声明前拒绝 |
 | sampled_addmm | 已验证 CSR 固定结构，float32/64 和 int32/64 索引，含 S17、S18 | CSR 固定 pattern，按存储坐标计算 | 未声明前拒绝 |
 | index dtype | COO int64；CSR int32/int64 | COO int64，CSR int32/64；需排序时条目数限定为 INT_MAX 以内 | 按后端矩阵 |
-| ATen provider | AT1 已验证六个算子的可选 slot 8 | 待 GPU 内容校验和生命周期验收 | 按设备单独验收 |
-| graph capture | 不作为 CPU 交付要求 | 初始关闭；固定结构且单独验收后开放 | 按后端能力 |
+| ATen provider | AT1 已验证六个算子的可选 slot 8 | 未注册 NVIDIA ATen slot 8 | 按设备单独验收 |
+| 异步提交 | 同步入口 | 固定输出 plan 和动态输出 builder，含跨 stream 完成通知 | 按后端能力 |
+| graph capture | 不作为 CPU 交付要求 | 四个固定输出原生算子的 plan 已在实验构建验证外层捕获和重放，默认关闭 | 按后端能力 |
 | autograd | 不支持 | 不支持 | 不支持 |
 
 ## 风险、决策与回退

@@ -20,11 +20,13 @@ bool NeedsSort(const SparseTensor& input) {
 }
 
 __global__ void MakeKeys(const Index* coords, std::size_t n, std::size_t width,
-                         Key* keys) {
-  // RT checked rows*width fits size_t and the validator checked each
-  // coordinate.
-  for (auto p = Thread(); p < n; p += Step())
-    keys[p] = Key(coords[p]) * width + coords[n + p];
+                         Key* keys, int* positions, const Diagnostic* status) {
+  // CUB only touches bounded temporary arrays. Supply defined keys even on
+  // validation failure; all kernels that write caller output are predicated.
+  for (auto p = Thread(); p < n; p += Step()) {
+    keys[p] = status->code ? 0 : Key(coords[p]) * width + coords[n + p];
+    positions[p] = static_cast<int>(p);
+  }
 }
 
 struct IsGroupStart {
@@ -35,14 +37,18 @@ struct IsGroupStart {
 };
 
 template <typename V>
-__global__ void WriteGroups(const Key* keys, const V* values, const int* starts,
-                            int n, int groups, std::size_t width, Index* rows,
-                            Index* cols, V* out) {
+__global__ void WriteGroups(const Key* keys, const V* values, const int* order,
+                            const int* starts, int n, const Diagnostic* status,
+                            std::size_t width, Index* rows, Index* cols,
+                            V* out) {
+  const int groups = status->groups;
+  if (status->code || groups < 1 || groups > n) return;
+  if (rows) cols = rows + groups;  // Pack the second COO axis at actual_nnz.
   for (auto g = Thread(); g < static_cast<std::size_t>(groups); g += Step()) {
     const int begin = starts[g];
     const int end = g + 1 == groups ? n : starts[g + 1];
-    V sum = values[begin];
-    for (int p = begin + 1; p < end; ++p) sum += values[p];
+    V sum = values[order[begin]];
+    for (int p = begin + 1; p < end; ++p) sum += values[order[p]];
     const Key key = keys[begin];
     if (rows) rows[g] = key / width;
     cols[g] = key % width;
@@ -52,7 +58,13 @@ __global__ void WriteGroups(const Key* keys, const V* values, const int* starts,
 
 __global__ void RowPointers(const Index* coo_rows, const Key* keys,
                             const int* starts, std::size_t count,
-                            std::size_t rows, std::size_t width, Index* crow) {
+                            std::size_t rows, std::size_t width, Index* crow,
+                            const Diagnostic* status) {
+  if (status && status->code) return;
+  if (starts) {
+    if (status->groups < 1 || std::size_t(status->groups) > count) return;
+    count = status->groups;
+  }
   for (auto r = Thread(); r <= rows; r += Step()) {
     std::size_t lo = 0, hi = count;
     while (lo < hi) {
@@ -68,37 +80,33 @@ __global__ void RowPointers(const Index* coo_rows, const Key* keys,
 }
 
 void WriteCrow(const SparseOutputBuffer& out, const Index* coords,
-               const Key* keys, const int* starts, std::size_t actual,
-               cudaStream_t stream) {
+               const Key* keys, const int* starts, std::size_t upper,
+               const Diagnostic* status, cudaStream_t stream) {
   RowPointers<<<Blocks(out.shape[0] + 1), kThreads, 0, stream>>>(
-      coords, keys, starts, actual, out.shape[0], out.shape[1],
-      static_cast<Index*>(out.indices.data));
+      coords, keys, starts, upper, out.shape[0], out.shape[1],
+      static_cast<Index*>(out.indices.data), status);
   Check(cudaGetLastError());
 }
 
-// The first part of workspace holds the keys, sorted values, group starts and
-// count. Sort and select run consecutively and share the aligned CUB storage.
+// Sort positions so validation failure never reads input values. After sort,
+// select reuses the input permutation for group starts. Both share CUB scratch.
 constexpr std::size_t kCubAlignment = 256;
-template <typename V>
 std::size_t CubOffset(int n) {
   const auto prefix =
-      std::size_t(n) * (2 * sizeof(Key) + sizeof(V) + sizeof(int)) +
-      sizeof(int);
+      std::size_t(n) * (2 * sizeof(Key) + 2 * sizeof(int)) + sizeof(Diagnostic);
   return (prefix + kCubAlignment - 1) / kCubAlignment * kCubAlignment;
 }
 
-template <typename V>
 std::size_t SortWorkspace(int n, cudaStream_t stream) {
   std::size_t sort = 0, select = 0;
   Key* keys = nullptr;
-  V* values = nullptr;
   int* positions = nullptr;
-  Check(cub::DeviceRadixSort::SortPairs(nullptr, sort, keys, keys, values,
-                                        values, n, 0, 64, stream));
+  Check(cub::DeviceRadixSort::SortPairs(nullptr, sort, keys, keys, positions,
+                                        positions, n, 0, 64, stream));
   Check(cub::DeviceSelect::If(nullptr, select,
                               thrust::counting_iterator<int>(0), positions,
                               positions, n, IsGroupStart{nullptr}, stream));
-  return CubOffset<V>(n) + std::max(sort, select);
+  return CubOffset(n) + std::max(sort, select);
 }
 
 ValidationResult Inspect(void* stream, const SparseTensor& input,
@@ -113,10 +121,7 @@ ValidationResult Inspect(void* stream, const SparseTensor& input,
   return WithInput(stream, input, nullptr, [&](cudaStream_t cuda_stream) {
     if (NeedsSort(input)) {
       const int n = static_cast<int>(input.nnz());
-      req = {input.dtype() == DataType::kFloat32
-                 ? SortWorkspace<float>(n, cuda_stream)
-                 : SortWorkspace<double>(n, cuda_stream),
-             kCubAlignment};
+      req = {SortWorkspace(n, cuda_stream), kCubAlignment};
     } else if (input.nnz()) {
       req = {sizeof(Diagnostic), alignof(Diagnostic)};
     }
@@ -125,82 +130,96 @@ ValidationResult Inspect(void* stream, const SparseTensor& input,
 }
 
 template <typename V>
-ValidationResult SortAndWrite(const SparseTensor& input,
-                              const SparseOutputBuffer& out,
-                              SparseBufferSpan workspace, std::size_t& actual,
-                              cudaStream_t stream) {
+void SortAndWrite(const SparseTensor& input, const SparseOutputBuffer& out,
+                  SparseBufferSpan workspace, Diagnostic* status,
+                  cudaStream_t stream) {
   const detail::SparseComponents src(input);
   const int n = static_cast<int>(input.nnz());
-  auto* keys = static_cast<Key*>(workspace.data);
+  static_assert(sizeof(Diagnostic) % alignof(Key) == 0);
+  auto* keys = reinterpret_cast<Key*>(status + 1);
   auto* sorted = keys + n;
-  auto* entries = reinterpret_cast<V*>(sorted + n);
-  auto* starts = reinterpret_cast<int*>(entries + n);
-  auto* count = starts + n;
-  const auto offset = CubOffset<V>(n);
-  if (workspace.bytes <= offset) return {ValidationCode::kInvalidWorkspace};
+  auto* starts = reinterpret_cast<int*>(sorted + n);
+  auto* order = starts + n;
+  const auto offset = CubOffset(n);
   auto* temp = static_cast<char*>(workspace.data) + offset;
   auto sort_bytes = workspace.bytes - offset;
   auto select_bytes = sort_bytes;
-  MakeKeys<<<Blocks(n), kThreads, 0, stream>>>(Read<Index>(*src.indices), n,
-                                               out.shape[1], keys);
+  MakeKeys<<<Blocks(n), kThreads, 0, stream>>>(
+      Read<Index>(*src.indices), n, out.shape[1], keys, starts, status);
   Check(cudaGetLastError());
-  Check(cub::DeviceRadixSort::SortPairs(temp, sort_bytes, keys, sorted,
-                                        Read<V>(*src.values), entries, n, 0, 64,
-                                        stream));
-  Check(cub::DeviceSelect::If(temp, select_bytes,
-                              thrust::counting_iterator<int>(0), starts, count,
-                              n, IsGroupStart{sorted}, stream));
-  int groups{};
-  Check(cudaMemcpyAsync(&groups, count, sizeof(groups), cudaMemcpyDeviceToHost,
-                        stream));
-  Check(cudaStreamSynchronize(stream));
-  if (groups < 1 || groups > n) return {ValidationCode::kExecutionFailure};
-
-  actual = static_cast<std::size_t>(groups);
+  Check(cub::DeviceRadixSort::SortPairs(temp, sort_bytes, keys, sorted, starts,
+                                        order, n, 0, 64, stream));
+  Check(cub::DeviceSelect::If(
+      temp, select_bytes, thrust::counting_iterator<int>(0), starts,
+      &status->groups, n, IsGroupStart{sorted}, stream));
   const bool csr = out.layout == TensorLayout::kCsr;
   auto* rows = csr ? nullptr : static_cast<Index*>(out.indices.data);
-  auto* cols = csr ? static_cast<Index*>(out.col_indices.data) : rows + actual;
-  WriteGroups<<<Blocks(actual), kThreads, 0, stream>>>(
-      sorted, entries, starts, n, groups, out.shape[1], rows, cols,
-      static_cast<V*>(out.values.data));
+  auto* cols = static_cast<Index*>(out.col_indices.data);
+  WriteGroups<<<Blocks(n), kThreads, 0, stream>>>(
+      sorted, Read<V>(*src.values), order, starts, n, status, out.shape[1],
+      rows, cols, static_cast<V*>(out.values.data));
   Check(cudaGetLastError());
-  if (csr) WriteCrow(out, nullptr, sorted, starts, actual, stream);
-  return {};
+  if (csr) WriteCrow(out, nullptr, sorted, starts, n, status, stream);
 }
 
-ValidationResult Execute(void* raw_stream, const SparseTensor& input,
-                         const SparseOutputBuffer& out,
-                         SparseBufferSpan workspace, std::size_t& actual) {
-  return WithInput(
-      raw_stream, input, static_cast<Diagnostic*>(workspace.data),
-      [&](cudaStream_t stream) {
-        if (NeedsSort(input)) {
-          return input.dtype() == DataType::kFloat32
-                     ? SortAndWrite<float>(input, out, workspace, actual,
-                                           stream)
-                     : SortAndWrite<double>(input, out, workspace, actual,
-                                            stream);
-        }
-        const detail::SparseComponents src(input);
-        const auto* coords = Read<Index>(*src.indices);
-        actual = input.nnz();
-        if (out.layout == TensorLayout::kCsr) {
-          WriteCrow(out, coords, nullptr, nullptr, actual, stream);
-          if (actual)
-            Check(cudaMemcpyAsync(out.col_indices.data, coords + actual,
-                                  actual * sizeof(Index),
-                                  cudaMemcpyDeviceToDevice, stream));
-        } else if (actual) {
-          Check(cudaMemcpyAsync(out.indices.data, coords,
-                                2 * actual * sizeof(Index),
-                                cudaMemcpyDeviceToDevice, stream));
-        }
-        if (actual)
-          Check(cudaMemcpyAsync(out.values.data, src.values->data(),
-                                actual * src.values->element_size(),
-                                cudaMemcpyDeviceToDevice, stream));
-        return ValidationResult{};
-      });
+template <typename V>
+__global__ void CopyEntries(const Index* coords, const V* values, std::size_t n,
+                            Index* rows, Index* cols, V* out,
+                            const Diagnostic* status) {
+  if (status->code) return;
+  for (auto p = Thread(); p < n; p += Step()) {
+    if (rows) rows[p] = coords[p];
+    cols[p] = coords[n + p];
+    out[p] = values[p];
+  }
+}
+
+ValidationResult ExecuteAsync(void* raw_stream, const SparseTensor& input,
+                              const SparseOutputBuffer& out,
+                              SparseBufferSpan workspace, SparseEvent& done) {
+  try {
+    DeviceScope guard(input.device().index());
+    auto stream = static_cast<cudaStream_t>(raw_stream);
+    const auto n = input.nnz();
+    const bool sort = NeedsSort(input);
+    return Submit(
+        input.device().index(), stream, done, n != 0, n, sort,
+        [&](Diagnostic* host) {
+          auto* status = n ? static_cast<Diagnostic*>(workspace.data) : nullptr;
+          EnqueueValidation(input, stream, status);
+          const auto launch = [&](auto value) {
+            using V = decltype(value);
+            if (sort) {
+              SortAndWrite<V>(input, out, workspace, status, stream);
+              return;
+            }
+            const detail::SparseComponents src(input);
+            const auto* coords = Read<Index>(*src.indices);
+            const bool csr = out.layout == TensorLayout::kCsr;
+            if (csr)
+              WriteCrow(out, coords, nullptr, nullptr, n, status, stream);
+            if (n) {
+              auto* rows =
+                  csr ? nullptr : static_cast<Index*>(out.indices.data);
+              auto* cols =
+                  csr ? static_cast<Index*>(out.col_indices.data) : rows + n;
+              CopyEntries<<<Blocks(n), kThreads, 0, stream>>>(
+                  coords, Read<V>(*src.values), n, rows, cols,
+                  static_cast<V*>(out.values.data), status);
+              Check(cudaGetLastError());
+            }
+          };
+          if (input.dtype() == DataType::kFloat32)
+            launch(float{});
+          else
+            launch(double{});
+          if (host)
+            Check(cudaMemcpyAsync(host, status, sizeof(*host),
+                                  cudaMemcpyDeviceToHost, stream));
+        });
+  } catch (CudaFailure failure) {
+    return Failure(failure.error);
+  }
 }
 }  // namespace
 
@@ -208,16 +227,16 @@ ValidationResult Operator<Coalesce, Device::Type::kNvidia, 0>::checked_call(
     const Handle& handle, const Config&, const SparseTensor& input,
     SparseOutputPlan* plan) {
   return detail::SparseOutputProvider::Bind(input, TensorLayout::kCoo, plan,
-                                            Execute, handle.stream(), {}, false,
-                                            Inspect);
+                                            nullptr, handle.stream(), {}, false,
+                                            Inspect, ExecuteAsync);
 }
 
 ValidationResult Operator<ToSparseCsr, Device::Type::kNvidia, 0>::checked_call(
     const Handle& handle, const Config&, const SparseTensor& input,
     SparseOutputPlan* plan) {
   return detail::SparseOutputProvider::Bind(input, TensorLayout::kCsr, plan,
-                                            Execute, handle.stream(), {}, false,
-                                            Inspect);
+                                            nullptr, handle.stream(), {}, false,
+                                            Inspect, ExecuteAsync);
 }
 
 }  // namespace infini::ops

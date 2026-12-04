@@ -2,11 +2,16 @@
 #define INFINI_OPS_BASE_TO_DENSE_H_
 
 #include "operator.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
 class ToDense : public Operator<ToDense> {
  public:
+  static ValidationResult Prepare(const Handle& handle, const Config& config,
+                                  const SparseTensor& input, const Tensor& out,
+                                  SparseFixedPlan& plan);
+
   ToDense(const SparseTensor& input, const Tensor& out) {
     (void)input;
     (void)out;
@@ -17,7 +22,8 @@ class ToDense : public Operator<ToDense> {
   void operator()(const SparseTensor& input, Tensor out) const = delete;
 
   static ValidationResult ValidateSparseSignature(const SparseTensor& input,
-                                                  const Tensor& out) {
+                                                  const Tensor& out,
+                                                  SparseFixedPlan* = nullptr) {
     if (out.shape() != input.shape()) {
       return {
           ValidationCode::kInvalidMetadata, ValidationComponent::kShape, {}, 1};

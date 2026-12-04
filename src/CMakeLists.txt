@@ -192,6 +192,9 @@ if(WITH_NVIDIA)
     endif()
 
     target_compile_definitions(infiniops PUBLIC WITH_NVIDIA=1)
+    if(INFINI_OPS_EXPERIMENTAL_SPARSE_CAPTURE)
+        target_compile_definitions(infiniops PUBLIC INFINI_OPS_EXPERIMENTAL_SPARSE_CAPTURE=1)
+    endif()
     target_sources(infiniops PRIVATE ${NVIDIA_SOURCES})
     target_link_libraries(infiniops PRIVATE nvidia::cutlass::cutlass)
 

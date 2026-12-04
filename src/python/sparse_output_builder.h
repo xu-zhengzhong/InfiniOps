@@ -49,9 +49,16 @@ class PythonSparseOutput {
   }
 
   void Execute(py::object indices, py::object col_indices, py::object values,
-               py::object workspace) {
+               py::object workspace, bool async = false) {
+    const Handle current = owners_.CurrentHandle();
+    if (!async) owners_.CheckStream();
+    owners_.OutsideCapture(current);
+    if (buffers_ && plan_.Query().state == SparseCompletion::kPending)
+      detail::RaiseSparseError({ValidationCode::kInvalidState},
+                               "the previous sparse submission is pending");
     buffers_.reset();
-    owners_.CheckStream();
+    if (async && device_.type() != Device::Type::kNvidia)
+      detail::RaiseSparseError({ValidationCode::kUnsupportedCapability});
     CheckInput();
     const auto& req = plan_.requirements();
     const auto i64 = torch_.attr("int64");
@@ -72,8 +79,8 @@ class PythonSparseOutput {
                                ValidationComponent::kColIndices);
     buffers.values = Buffer(std::move(values), value_type, req.nnz_upper_bound,
                             ValidationComponent::kValues);
-    auto scratch = Buffer(std::move(workspace), torch_.attr("uint8"),
-                          req.workspace.bytes, ValidationComponent::kNone);
+    buffers.workspace = Buffer(std::move(workspace), torch_.attr("uint8"),
+                               req.workspace.bytes, ValidationComponent::kNone);
     const SparseOutputBuffer out{
         plan_.output_layout(),
         shape_,
@@ -83,18 +90,39 @@ class PythonSparseOutput {
         Span(buffers.indices),
         csr ? Span(buffers.columns) : SparseBufferSpan{},
         Span(buffers.values)};
-    const SparseWorkspace ws{Span(scratch), device_};
+    const SparseWorkspace ws{Span(buffers.workspace), device_};
     // Python allocation and tensor hooks can run between Prepare and Execute.
     CheckInput();
-    CheckSparseResult(plan_.Execute(out, ws, &result_));
+    CheckSparseResult(async ? plan_.ExecuteAsync(current, out, ws, &result_)
+                            : plan_.Execute(out, ws, &result_));
     if (result_.state.load() == SparseCompletion::kFailed)
       result_.error = detail::ConsumeProviderPythonError(result_.error);
+    if (!async) buffers.workspace = {};
     buffers_.emplace(std::move(buffers));
   }
 
-  py::object Finalize() const {
+  bool Query() {
     if (!buffers_) detail::RaiseSparseError({ValidationCode::kInvalidState});
+    owners_.OutsideCapture(owners_.CurrentHandle());
+    const auto result = plan_.Query();
+    if (result.state != SparseCompletion::kPending) buffers_->workspace = {};
+    CheckSparseResult(result.error);
+    return result.state == SparseCompletion::kSuccess;
+  }
+  void WaitOn() const {
+    if (!buffers_) detail::RaiseSparseError({ValidationCode::kInvalidState});
+    const auto current = owners_.CurrentHandle();
+    owners_.OutsideCapture(current);
+    CheckSparseResult(plan_.WaitOn(current));
+  }
+
+  py::object Finalize() {
+    if (!buffers_) detail::RaiseSparseError({ValidationCode::kInvalidState});
+    owners_.OutsideCapture(owners_.CurrentHandle());
     std::optional<SparseTensor> view;
+    const auto waited = plan_.Wait();
+    if (waited.state != SparseCompletion::kPending) buffers_->workspace = {};
+    CheckSparseResult(waited.error);
     const auto completion = plan_.Finalize(view);
     CheckSparseResult(completion.error);
     if (completion.state == SparseCompletion::kPending)
@@ -124,7 +152,7 @@ class PythonSparseOutput {
 
  private:
   struct Buffers {
-    py::object indices, columns, values;
+    py::object indices, columns, values, workspace;
   };
 
   void CheckInput() const {
@@ -192,9 +220,10 @@ class PythonSparseOutput {
   DataType dtype_;
   Device device_;
   std::optional<std::uint64_t> version_;
-  SparseOutputPlan plan_;
   SparseResultMetadata result_;
   std::optional<Buffers> buffers_;
+  SparseOutputPlan
+      plan_;  // Drain first, while result and every buffer are live.
 };
 
 template <typename Op>
@@ -206,7 +235,10 @@ void BindSparseOutput(py::module_& m, const char* name) {
         .def("execute", &PythonSparseOutput::Execute, py::kw_only(),
              py::arg("indices") = py::none(),
              py::arg("col_indices") = py::none(),
-             py::arg("values") = py::none(), py::arg("workspace") = py::none())
+             py::arg("values") = py::none(), py::arg("workspace") = py::none(),
+             py::arg("asynchronous") = false)
+        .def("query", &PythonSparseOutput::Query)
+        .def("wait_stream", &PythonSparseOutput::WaitOn)
         .def("finalize", &PythonSparseOutput::Finalize);
   }
   const auto prepare = [](const py::object& input,

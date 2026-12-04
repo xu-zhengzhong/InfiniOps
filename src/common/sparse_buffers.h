@@ -8,10 +8,11 @@ namespace infini::ops::detail {
 struct SparseOutputProvider {
   using Inspect = ValidationResult (*)(void*, const SparseTensor&,
                                        SparseBufferRequirement&);
-  static ValidationResult Bind(const SparseTensor&, TensorLayout,
-                               SparseOutputPlan*, SparseOutputPlan::Kernel,
-                               void* stream, SparseBufferRequirement workspace,
-                               bool copies_result, Inspect inspect);
+  static ValidationResult Bind(
+      const SparseTensor&, TensorLayout, SparseOutputPlan*,
+      SparseOutputPlan::Kernel, void* stream, SparseBufferRequirement workspace,
+      bool copies_result, Inspect inspect,
+      SparseOutputPlan::AsyncKernel async_kernel = nullptr);
 };
 
 // The caller has checked the component capacities for this many entries.

@@ -4,6 +4,7 @@
 #include <tuple>
 
 #include "operator.h"
+#include "sparse_execution.h"
 
 namespace infini::ops {
 
@@ -18,6 +19,12 @@ inline constexpr const char* detail::kDenseMigrationMessage<
 
 class SparseSampledAddmm : public Operator<SparseSampledAddmm> {
  public:
+  static ValidationResult Prepare(const Handle& handle, const Config& config,
+                                  const SparseTensor& input, const Tensor& mat1,
+                                  const Tensor& mat2, const double& beta,
+                                  const double& alpha, const SparseTensor& out,
+                                  SparseFixedPlan& plan);
+
   SparseSampledAddmm(const SparseTensor& input, const Tensor& mat1,
                      const Tensor& mat2, double beta, double alpha,
                      const SparseTensor& out) {
@@ -29,11 +36,9 @@ class SparseSampledAddmm : public Operator<SparseSampledAddmm> {
                   const Tensor& mat2, double beta, double alpha,
                   const SparseTensor& out) const = delete;
 
-  static ValidationResult ValidateSparseSignature(const SparseTensor& input,
-                                                  const Tensor& mat1,
-                                                  const Tensor& mat2, double,
-                                                  double,
-                                                  const SparseTensor& out) {
+  static ValidationResult ValidateSparseSignature(
+      const SparseTensor& input, const Tensor& mat1, const Tensor& mat2, double,
+      double, const SparseTensor& out, SparseFixedPlan* = nullptr) {
     using Code = ValidationCode;
     using Component = ValidationComponent;
     if (input.layout() != TensorLayout::kCsr)

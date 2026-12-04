@@ -1,3 +1,4 @@
+#include <common/sparse_buffers.h>
 #include <infini/ops.h>
 
 #include <algorithm>
@@ -58,6 +59,8 @@ bool CheckDynamic(const Config& config) {
   }
   CHECK(req.result.bytes == sizeof(slot) &&
         req.result.alignment == alignof(SparseResultMetadata));
+  CHECK(plan.ExecuteAsync(handle, out, workspace, &slot).code ==
+        Code::kUnsupportedCapability);
   coord_out.fill(-7);
   value_out.fill(-7);
   CHECK(plan.Execute(out, workspace, &slot));
@@ -193,6 +196,77 @@ bool CheckDynamic(const Config& config) {
   return true;
 }
 
+// Exercise the public pending/failed/retry protocol even on a CPU-only runner.
+// The test event reports completion on Wait, independently of host timing.
+class DeferredEvent final : public detail::SparseEventBackend {
+ public:
+  explicit DeferredEvent(ValidationResult status) : status_(status) {}
+  SparseFinalizeResult Poll(bool wait, std::size_t* n) const override {
+    if (!wait) return {SparseCompletion::kPending, {}};
+    if (n && status_) *n = 0;
+    return {status_ ? SparseCompletion::kSuccess : SparseCompletion::kFailed,
+            status_};
+  }
+  ValidationResult WaitOn(const Handle&) const override { return {}; }
+
+ private:
+  ValidationResult status_;
+};
+
+bool CheckDeferredPublication() {
+  std::optional<SparseTensor> input, result;
+  const Tensor indices{nullptr, {2, 0}, DataType::kInt64, cpu};
+  const Tensor values{nullptr, {0}, DataType::kFloat32, cpu};
+  CHECK(SparseTensor::CreateCoo({2, 2}, indices, values, input));
+  const SparseOutputBuffer out{TensorLayout::kCoo,
+                               {2, 2},
+                               values.dtype(),
+                               indices.dtype(),
+                               cpu,
+                               {},
+                               {},
+                               {}};
+  SparseResultMetadata slot, other_slot;
+  SparseWorkspace ws{{}, cpu};
+  const auto bind = [&](SparseOutputPlan& plan) {
+    return detail::SparseOutputProvider::Bind(
+        *input, TensorLayout::kCoo, &plan, nullptr, nullptr, {}, false,
+        [](void*, const SparseTensor&,
+           SparseBufferRequirement&) -> ValidationResult { return {}; },
+        [](void* stream, const SparseTensor&, const SparseOutputBuffer&,
+           SparseBufferSpan, SparseEvent& done) -> ValidationResult {
+          const ValidationResult status{stream ? Code::kExecutionFailure
+                                               : Code::kSuccess};
+          done = SparseEvent(std::make_unique<DeferredEvent>(status));
+          return {};
+        });
+  };
+  SparseOutputPlan plan, other;
+  CHECK(bind(plan) && bind(other));
+  CHECK(plan.ExecuteAsync(handle, out, ws, &slot));
+  CHECK(slot.state == SparseCompletion::kPending);
+  CHECK(plan.Finalize(result).state == SparseCompletion::kPending && !result);
+  CHECK(plan.ExecuteAsync(handle, out, ws, &other_slot).code ==
+        Code::kInvalidState);
+  CHECK(other.ExecuteAsync(handle, out, ws, &slot).code == Code::kInvalidState);
+  CHECK(Coalesce::Prepare(handle, Config{}, *input, {}, plan).code ==
+        Code::kInvalidState);
+  CHECK(plan.WaitOn(handle) && plan.Wait());
+  CHECK(plan.Finalize(result) && result && result->nnz() == 0);
+  Handle failing;
+  failing.set_stream(&failing);
+  CHECK(plan.ExecuteAsync(failing, out, ws, &slot));
+  CHECK(plan.Wait().error.code == Code::kExecutionFailure);
+  CHECK(plan.Finalize(result).error.code == Code::kExecutionFailure && !result);
+  {
+    SparseOutputPlan last;
+    CHECK(bind(last) && last.ExecuteAsync(handle, out, ws, &slot));
+  }
+  CHECK(slot.state == SparseCompletion::kSuccess);
+  CHECK(plan.Finalize(result).error.code == Code::kInvalidState && !result);
+  return true;
+}
+
 bool CheckBoundsAndFixedOutput(const Config& config) {
   std::optional<SparseTensor> input, out;
   const Tensor no_indices{nullptr, {2, 0}, DataType::kInt64, cpu};
@@ -275,7 +349,7 @@ bool CheckBoundsAndFixedOutput(const Config& config) {
 
 int main() {
   const auto slots = Coalesce::active_implementation_indices(cpu.type());
-  if (slots.empty()) return 1;
+  if (slots.empty() || !CheckDeferredPublication()) return 1;
   for (const auto slot : slots) {
     Config config;
     config.set_implementation_index(slot);

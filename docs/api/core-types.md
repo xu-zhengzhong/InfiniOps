@@ -83,6 +83,11 @@ data and completion metadata, and Finalize publishes a view only after
 successful completion with the actual N. COO indices must be packed as
 contiguous `[2,N]`; shrinking a `[2,capacity]` shape is insufficient.
 
+On NVIDIA, `SparseFixedPlan` binds a fixed-output operation to validated index
+contents and stable buffers. `Execute(handle, event)` enqueues work on the handle
+stream. `SparseOutputPlan::ExecuteAsync` binds an independent host result slot.
+Query or wait on the owning plan before consuming a dynamic result. [GPU2 interfaces and verification](../sparse/18-gpu2-implementation.md)
+
 All output, workspace, and result-slot write ranges are mutually disjoint and
 do not overlap inputs. Every component owner and execution resource survives
 until all consumers complete; copying a view does not retain those owners.

@@ -248,6 +248,13 @@ The native CPU build implements `ToDense`, `SparseMm`, `Coalesce`,
 `ToSparseCsr`, `ToSparseCoo` and CSR `SparseSampledAddmm`.
 The optional ATen provider implements the same six checked CPU interfaces in
 slot 8. [AT1 support and verification](sparse/16-at1-implementation.md)
+
+NVIDIA native slot 0 implements the six checked interfaces. GPU2 adds
+InfiniOps-specific execution plans and completion events. The fixed plans bind
+the same operator arguments and caller-owned outputs as the checked call.
+Dynamic outputs publish their actual entry count after event completion.
+[GPU2 execution contract and verification](sparse/18-gpu2-implementation.md)
+
 See the [upstream reference](sparse/01-pytorch-reference.md),
 [D0 contract](sparse/06-d0-contract.md), [OP4 verification](sparse/13-op4-implementation.md),
 [OP5 interfaces](sparse/14-op5-implementation.md) and [OP6 verification](sparse/15-op6-implementation.md).

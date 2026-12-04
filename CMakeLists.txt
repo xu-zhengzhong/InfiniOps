@@ -33,6 +33,8 @@ set(PYBIND11_ENABLE_EXTRAS ON)
 # Options for backends.
 option(WITH_CPU "Enable CPU backend" OFF)
 option(WITH_NVIDIA "Enable CUDA backend" OFF)
+option(INFINI_OPS_EXPERIMENTAL_SPARSE_CAPTURE
+    "Enable NVIDIA fixed sparse plans in enclosing CUDA graphs for hardware qualification" OFF)
 option(WITH_ILUVATAR "Enable Iluvatar GPU backend" OFF)
 option(WITH_HYGON "Enable Hygon GPU backend" OFF)
 option(WITH_THEAD "Enable T-Head PPU backend" OFF)
