@@ -37,6 +37,7 @@ def _matrix(rows, cols, order, pad, poison, device):
         (9, 1, 33, 1.0, 0.0),
         (4, 64, 32, -1.0, 0.5),
         (9, 65, 67, 0.5, 1.0),
+        (41, 193, 97, -1.0, 0.5),
     ),
 )
 @pytest.mark.parametrize(
