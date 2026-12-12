@@ -24,6 +24,7 @@ if not hasattr(infini.ops, "BlasGemv"):
         (3, 1023, 1.0, 0.5),
         (7, 1024, 0.5, 0.0),
         (9, 1025, -1.0, 1.0),
+        (257, 1024, -0.625, 0.5),
     ),
 )
 @pytest.mark.parametrize(
@@ -84,12 +85,13 @@ def test_blas_gemv(
     y.check(expected)
 
 
-def test_blas_gemv_cancellation(device):
-    a = torch.tensor([[1e8, 1.0, -1e8]], device=device)
+@pytest.mark.parametrize("rows", (1, 257))
+def test_blas_gemv_cancellation(rows, device):
+    a = torch.tensor([[1e8, 1.0, -1e8]] * rows, device=device)
     x = torch.ones(3, device=device)
-    y = torch.zeros(1, device=device)
+    y = torch.full((rows,), float("nan"), device=device)
     infini.ops.blas_gemv(a, x, 1.0, 0.0, False, y, stream=get_stream(device))
-    assert y.item() == 1.0
+    assert torch.equal(y.cpu(), torch.ones(rows))
 
 
 def test_blas_gemv_preserves_output_on_noop(device):

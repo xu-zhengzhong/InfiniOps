@@ -21,6 +21,7 @@ if not hasattr(infini.ops, "BlasGer"):
         (3, 1023, 1.0),
         (3, 1024, -0.5),
         (17, 1025, 0.5),
+        (1025, 257, -0.625),
     ),
 )
 @pytest.mark.parametrize(
@@ -65,6 +66,15 @@ def test_blas_ger_accepts_shared_inputs(device):
     expected = torch.outer(x.initial.double(), x.initial.double())
     torch.testing.assert_close(a.cpu().double(), expected, rtol=1e-5, atol=1e-5)
     x.check(x.initial, exact=True)
+
+
+def test_blas_ger_column_major_scaling(device):
+    # Multiplying alpha by y first would overflow in FP32.
+    x = torch.full((2,), 1e-20, device=device)
+    y = torch.full((3,), 1e20, device=device)
+    a = torch.zeros((3, 2), device=device).T
+    infini.ops.blas_ger(x, y, 1e30, a, stream=get_stream(device))
+    torch.testing.assert_close(a.cpu(), torch.full((2, 3), 1e30))
 
 
 def test_blas_ger_rejects_invalid_output(device, implementation_index):

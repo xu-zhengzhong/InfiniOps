@@ -24,8 +24,10 @@ class Operator<blas::Ger, Device::Type::kCambricon> : public blas::Ger {
         y_{y},
         a_{a},
         tasks_{cambricon::blas::TaskCount(
-            a.device(), x.size(0) * cambricon::blas::VectorBlocks(y.size(0)))} {
-  }
+            a.device(),
+            a.stride(1) == 1
+                ? x.size(0) * cambricon::blas::VectorBlocks(y.size(0))
+                : y.size(0) * cambricon::blas::VectorBlocks(x.size(0)))} {}
 
   void operator()(const Tensor x, const Tensor y, float alpha,
                   Tensor a) const override {
