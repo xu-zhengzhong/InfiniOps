@@ -753,7 +753,7 @@ def _snake_to_pascal(s: str) -> str:
     return "".join(p.capitalize() for p in s.split("_"))
 
 
-_OP_NAMESPACE_PREFIXES = ("special", "linalg", "fft")
+_OP_NAMESPACE_PREFIXES = ("special", "linalg", "fft", "blas")
 
 
 def _is_inplace_aten_name(name: str) -> bool:

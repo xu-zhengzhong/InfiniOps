@@ -1,0 +1,29 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/vector.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void AxpyKernel(const float* x, float alpha, float* y,
+                               std::size_t n, std::size_t incx,
+                               std::size_t incy) {
+  __nram__ float input[kVectorBlock], result[kVectorBlock];
+  for (std::size_t i = taskId * kVectorBlock; i < n;
+       i += taskDim * kVectorBlock) {
+    const auto count = TileCount(n - i);
+    Load(input, x + i * incx, incx, count);
+    Load(result, y + i * incy, incy, count);
+    __bang_mul_scalar(input, input, alpha, count);
+    __bang_add(result, result, input, count);
+    Store(y + i * incy, result, incy, count);
+  }
+}
+
+void LaunchAxpy(cnrtQueue_t queue, uint32_t tasks, const float* x, float alpha,
+                float* y, std::size_t n, std::size_t incx, std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  AxpyKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, alpha, y, n, incx, incy);
+}
+
+}  // namespace infini::ops::cambricon::blas

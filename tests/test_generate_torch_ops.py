@@ -110,6 +110,15 @@ def test_public_op_name_normalizes_aten_internal_and_inplace_names():
     assert module._public_op_name("_add_relu_") == "internal_add_relu"
 
 
+def test_public_cpp_types_use_operator_namespaces():
+    module = _load_generator_module()
+
+    assert module._op_cpp_type("linalg_det") == "linalg::Det"
+    assert module._op_cpp_type("blas_axpy") == "blas::Axpy"
+    assert module._op_cpp_type("blas_copy") == "blas::Copy"
+    assert module._op_cpp_type("copy") == "Copy"
+
+
 def test_schema_self_param_renders_as_input_in_public_cpp_api():
     module = _load_generator_module()
     op = module._parse_func(

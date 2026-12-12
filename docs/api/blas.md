@@ -1,0 +1,44 @@
+# Cambricon BLAS operators
+
+These operators use BANG C on the current MLU (native slot 0). They write
+into caller-provided storage and return `None` in Python or `void` in C++.
+Python exposes functions such as `infini.ops.blas_axpy` and classes such as
+`infini.ops.BlasAxpy` for implementation queries.
+
+```python
+import torch
+import torch_mlu
+import infini.ops as ops
+
+x = torch.tensor([1.0, 2.0], device="mlu", dtype=torch.float32)
+y = torch.tensor([3.0, 4.0], device="mlu", dtype=torch.float32)
+ops.blas_axpy(x, 2.0, y, stream=torch.mlu.current_stream().mlu_stream)
+# y now contains [5.0, 8.0].
+```
+
+In C++, include `<infini/ops.h>` and call the corresponding class in
+`infini::ops::blas` with the same arguments.
+
+```cpp
+infini::ops::blas::Axpy::Call(x, 2.0f, y);
+```
+
+Use FP32 tensors on the same device and host `float` coefficients. Supply the
+current device's stream through the Python `stream` keyword or a C++ `Handle`.
+Vectors are one-dimensional with positive element strides. Lengths must match
+for pairwise vector operations. Distinct arguments may share storage only
+when both are read-only. The overlap check includes gaps in a strided view,
+so interleaved views of the same buffer can be rejected.
+
+## Vector updates
+
+| Python function | C++ class | Effect |
+| --- | --- | --- |
+| `blas_axpy(x, alpha, y)` | `blas::Axpy` | Replace y with `alpha*x + y`. Zero alpha leaves y unchanged. |
+| `blas_scal(x, alpha)` | `blas::Scal` | Multiply x in place by alpha. |
+| `blas_copy(x, y)` | `blas::Copy` | Copy x into y without broadcasting. |
+| `blas_swap(x, y)` | `blas::Swap` | Exchange the two vectors. |
+
+Empty vectors need no updates. To build a subset, list the Python names in
+[`INFINI_OPS_OPS`](../build.md) with `WITH_CAMBRICON=ON`. The default smoke
+build omits BLAS.

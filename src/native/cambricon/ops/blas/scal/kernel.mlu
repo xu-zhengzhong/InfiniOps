@@ -1,0 +1,26 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/vector.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void ScalKernel(float* x, float alpha, std::size_t n,
+                               std::size_t incx) {
+  __nram__ float values[kVectorBlock];
+  for (std::size_t i = taskId * kVectorBlock; i < n;
+       i += taskDim * kVectorBlock) {
+    const auto count = TileCount(n - i);
+    Load(values, x + i * incx, incx, count);
+    __bang_mul_scalar(values, values, alpha, count);
+    Store(x + i * incx, values, incx, count);
+  }
+}
+
+void LaunchScal(cnrtQueue_t queue, uint32_t tasks, float* x, float alpha,
+                std::size_t n, std::size_t incx) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  ScalKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, alpha, n, incx);
+}
+
+}  // namespace infini::ops::cambricon::blas

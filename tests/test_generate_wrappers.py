@@ -27,6 +27,30 @@ def test_temporary_nz_matmul_operators_are_cpp_only():
     assert module._generates_public_api("matmul")
 
 
+def test_blas_copy_has_distinct_dispatch_and_flat_bindings(monkeypatch):
+    module = _load_generator_module()
+    monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(module, "clang", None)
+
+    ops = module._get_all_ops(["cambricon"])
+    provider = pathlib.Path("src/native/cambricon/ops/blas/copy/kernel.h")
+    assert ops["blas_copy"] == [module._Implementation(provider, "native")]
+    assert all(impl.path != provider for impl in ops["copy"])
+
+    for name, symbol, cpp_type in (
+        ("copy", "Copy", "::infini::ops::Copy"),
+        ("blas_copy", "BlasCopy", "::infini::ops::blas::Copy"),
+    ):
+        artifact = module._generate_op_artifacts((name, ops[name]))
+        binding = artifact["pybind11"]
+        assert f"using Self = {cpp_type};" in binding
+        assert f'py::class_<Self>(m, "{symbol}")' in binding
+        assert f'm.def("{name}",' in binding
+        assert f"infiniop{symbol}Descriptor_t" in artifact["legacy_c_header"]
+        dispatch = "\n".join(artifact["dispatch_definitions"])
+        assert f"Operator<{cpp_type}>::Call(" in dispatch
+
+
 def test_generated_dispatch_keeps_scalar_and_optional_tensor_overloads_distinct(
     monkeypatch, tmp_path
 ):

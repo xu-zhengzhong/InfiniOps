@@ -3,6 +3,10 @@
 InfiniOps operators are C++ classes with generated Python bindings. They share
 a common dispatch model across devices and backend implementations.
 
+See [Cambricon BLAS operators](blas.md) for the C++ `infini::ops::blas`
+namespace, the Python `blas_*` functions and their in-place update and layout
+rules.
+
 ## Public Call Shape
 
 Python users call generated functions from `infini.ops`:
