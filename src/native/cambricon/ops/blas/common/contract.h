@@ -26,6 +26,10 @@ inline bool VectorPair(const Tensor& x, const Tensor& y) {
   return contract::VectorPair<Device::Type::kCambricon>(x, y);
 }
 
+inline bool ValidMatrix(const Tensor& a) {
+  return contract::ValidMatrix<Device::Type::kCambricon>(a);
+}
+
 inline uint32_t TaskCount(const Device& device, std::size_t jobs) {
   if (!jobs) return 0;
   int cores = 0, clusters = 0;

@@ -1,0 +1,51 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/vector.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void GerKernel(const float* outer, const float* inner, float* a,
+                              float alpha, std::size_t m, std::size_t n,
+                              std::size_t ld, bool column_major,
+                              std::size_t outer_inc, std::size_t inner_inc) {
+  __nram__ float segment[kVectorBlock];
+  __nram__ float values[kVectorBlock];
+  __nram__ float update[kVectorBlock];
+  const std::size_t tiles_per_row = (n + kVectorBlock - 1) / kVectorBlock;
+  std::size_t previous = n;
+  for (std::size_t tile = taskId; tile < m * tiles_per_row; tile += taskDim) {
+    const std::size_t row = tile % m;
+    const std::size_t col = tile / m * kVectorBlock;
+    const std::size_t count = TileCount(n - col);
+    // Keep a segment across rows. Scale x first in either orientation.
+    if (col != previous) {
+      LoadStrided(segment, inner + col * inner_inc, inner_inc, count);
+      if (column_major) __bang_mul_scalar(segment, segment, alpha, count);
+      previous = col;
+    }
+    float* dst = a + row * ld + col;
+    Load(values, dst, 1, count);
+    float scale = outer[row * outer_inc];
+    if (!column_major) scale *= alpha;
+    __bang_mul_scalar(update, segment, scale, count);
+    __bang_add(values, values, update, count);
+    Store(dst, values, 1, count);
+  }
+}
+
+void LaunchGer(cnrtQueue_t queue, uint32_t tasks, const float* x,
+               const float* y, float* a, float alpha, std::size_t m,
+               std::size_t n, std::size_t row_stride, std::size_t col_stride,
+               std::size_t incx, std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  if (col_stride == 1) {
+    GerKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, y, a, alpha, m, n,
+                                                 row_stride, false, incx, incy);
+  } else {
+    GerKernel<<<dim, cnrtFuncTypeBlock, queue>>>(y, x, a, alpha, n, m,
+                                                 col_stride, true, incy, incx);
+  }
+}
+
+}  // namespace infini::ops::cambricon::blas
