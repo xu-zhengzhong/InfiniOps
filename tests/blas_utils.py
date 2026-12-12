@@ -1,0 +1,50 @@
+import torch
+
+
+# Length and increments for x and y, including both sides of the 1024-value tile.
+VECTOR_CASES = (
+    (0, 1, 1),
+    (1, 2, 3),
+    (31, 1, 2),
+    (32, 1, 1),
+    (33, 3, 1),
+    (257, 2, 3),
+    (1023, 1, 1),
+    (1024, 1, 1),
+    (1025, 1, 1),
+    (65535, 3, 2),
+)
+
+# With 40 tasks the 8192-value update tiles leave a one-element tail.
+UPDATE_CASES = VECTOR_CASES + ((327681, 1, 1), (327681, 2, 3))
+
+
+class Vector:
+    """A device view with a CPU snapshot and guarded storage around each stride."""
+
+    def __init__(self, n, increment, device, *, special_bits=False):
+        self.initial = torch.rand(n, dtype=torch.float32) * 2 - 1
+        if special_bits:
+            # Negative zero, a subnormal, infinities and a NaN with payload.
+            bits = torch.tensor(
+                [-(1 << 31), 1, 0x7F800000, -0x00800000, 0x7FC01234], dtype=torch.int32
+            )
+            self.initial.view(torch.int32)[: len(bits)] = bits[:n]
+
+        self._elements = slice(1, -1, increment)
+        storage = torch.full((n * increment + 2,), -12345.0, dtype=torch.float32)
+        storage[self._elements] = self.initial
+        self._storage = storage.to(device)
+        self.tensor = self._storage[self._elements]
+
+    def check(self, expected, *, exact=False):
+        storage = self._storage.cpu()
+        padding = torch.ones_like(storage, dtype=torch.bool)
+        padding[self._elements] = False
+        assert torch.all(storage[padding] == -12345.0)
+
+        actual = storage[self._elements]
+        if exact:
+            assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
+        else:
+            torch.testing.assert_close(actual.double(), expected, rtol=1e-5, atol=1e-5)

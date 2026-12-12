@@ -1,0 +1,27 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/update.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void SwapKernel(float* x, float* y, std::size_t n,
+                               std::size_t incx, std::size_t incy) {
+  __nram__ float left[kUpdateBlock], right[kUpdateBlock];
+  const auto block = UpdateTileSize(n);
+  for (std::size_t i = taskId * block; i < n; i += taskDim * block) {
+    const auto count = n - i < block ? n - i : block;
+    ReadUpdate(left, x + i * incx, incx, count);
+    ReadUpdate(right, y + i * incy, incy, count);
+    WriteUpdate(x + i * incx, right, incx, count);
+    WriteUpdate(y + i * incy, left, incy, count);
+  }
+}
+
+void LaunchSwap(cnrtQueue_t queue, uint32_t tasks, float* x, float* y,
+                std::size_t n, std::size_t incx, std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  SwapKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, y, n, incx, incy);
+}
+
+}  // namespace infini::ops::cambricon::blas
