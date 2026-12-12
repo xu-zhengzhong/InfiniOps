@@ -66,3 +66,11 @@ Provide a zero-dimensional FP32 tensor as `out`. Empty inputs write zero.
 
 The norm propagates NaN even in the presence of infinity. All reductions
 write to device memory on the caller's stream and require no workspace.
+
+## Index reductions
+
+`blas_iamax(x, out)` (`blas::Iamax`) and `blas_iamin(x, out)` (`blas::Iamin`)
+write the **1-based logical index** of the largest or smallest absolute
+value to a zero-dimensional INT32 device tensor. The first tie wins.
+If any element is NaN, both return its first position. An empty vector
+writes zero. The vector length must fit in INT32.
