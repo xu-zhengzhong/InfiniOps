@@ -33,6 +33,11 @@ void LaunchAsum(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
 void LaunchNrm2(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
                 std::size_t incx);
 
+void LaunchIamax(cnrtQueue_t queue, const float* x, int32_t* out, std::size_t n,
+                 std::size_t incx);
+void LaunchIamin(cnrtQueue_t queue, const float* x, int32_t* out, std::size_t n,
+                 std::size_t incx);
+
 }  // namespace infini::ops::cambricon::blas
 
 #endif

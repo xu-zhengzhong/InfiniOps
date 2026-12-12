@@ -1,0 +1,13 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/reduction_index.h"
+
+namespace infini::ops::cambricon::blas {
+
+void LaunchIamin(cnrtQueue_t queue, const float* x, int32_t* out, std::size_t n,
+                 std::size_t incx) {
+  LaunchReduction(queue, IndexRange<false>{x, incx}, n, out);
+}
+
+}  // namespace infini::ops::cambricon::blas
