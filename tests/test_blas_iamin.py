@@ -34,7 +34,8 @@ def test_blas_iamin_special(values, expected, device, implementation_index):
     check_reduction(infini.ops.blas_iamin, (x,), expected, implementation_index)
 
 
-def test_blas_iamin_cross_tile_tie(device, implementation_index):
-    x = torch.full((1025,), 5.0, dtype=torch.float32)
-    x[1023:] = torch.tensor([1.0, -1.0])
+@pytest.mark.parametrize("pair", [[1.0, -1.0], [nan, nan]])
+def test_blas_iamin_cross_tile_tie(pair, device, implementation_index):
+    x = torch.full((4097,), 5.0, dtype=torch.float32)
+    x[1023:1025] = torch.tensor(pair)
     check_reduction(infini.ops.blas_iamin, (x.to(device),), 1024, implementation_index)
