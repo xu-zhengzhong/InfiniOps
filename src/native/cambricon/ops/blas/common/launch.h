@@ -20,6 +20,12 @@ void LaunchCopy(cnrtQueue_t queue, uint32_t tasks, const float* x, float* y,
 void LaunchSwap(cnrtQueue_t queue, uint32_t tasks, float* x, float* y,
                 std::size_t n, std::size_t incx, std::size_t incy);
 
+void LaunchRot(cnrtQueue_t queue, uint32_t tasks, float* x, float* y, float c,
+               float s, std::size_t n, std::size_t incx, std::size_t incy);
+void LaunchRotm(cnrtQueue_t queue, uint32_t tasks, float* x, float* y,
+                const float* param, std::size_t n, std::size_t incx,
+                std::size_t incy);
+
 }  // namespace infini::ops::cambricon::blas
 
 #endif
