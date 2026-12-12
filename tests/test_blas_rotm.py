@@ -4,7 +4,7 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import VECTOR_CASES, Vector
+from tests.blas_utils import UPDATE_CASES, Vector
 from tests.utils import get_stream
 
 
@@ -12,7 +12,7 @@ if not hasattr(infini.ops, "BlasRotm"):
     pytest.skip("BlasRotm is unavailable in this build", allow_module_level=True)
 
 
-@pytest.mark.parametrize("n, incx, incy", VECTOR_CASES)
+@pytest.mark.parametrize("n, incx, incy", UPDATE_CASES)
 @pytest.mark.parametrize(
     "param, matrix",
     (
