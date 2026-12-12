@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests import test_cpp_api
-from tests.blas_utils import VECTOR_CASES, Vector
+from tests.blas_utils import UPDATE_CASES, Vector
 from tests.utils import get_stream
 
 
@@ -11,7 +11,7 @@ if not hasattr(infini.ops, "BlasAxpy"):
     pytest.skip("BlasAxpy is unavailable in this build", allow_module_level=True)
 
 
-@pytest.mark.parametrize("n, incx, incy", VECTOR_CASES)
+@pytest.mark.parametrize("n, incx, incy", UPDATE_CASES)
 def test_blas_axpy(n, incx, incy, device, implementation_index):
     x = Vector(n, incx, device)
     y = Vector(n, incy, device)

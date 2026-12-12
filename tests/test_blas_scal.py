@@ -2,7 +2,7 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import VECTOR_CASES, Vector
+from tests.blas_utils import UPDATE_CASES, Vector
 from tests.utils import get_stream
 
 
@@ -10,7 +10,7 @@ if not hasattr(infini.ops, "BlasScal"):
     pytest.skip("BlasScal is unavailable in this build", allow_module_level=True)
 
 
-@pytest.mark.parametrize("n, incx", [(n, incx) for n, incx, _ in VECTOR_CASES])
+@pytest.mark.parametrize("n, incx", [(n, incx) for n, incx, _ in UPDATE_CASES])
 def test_blas_scal(n, incx, device, implementation_index):
     x = Vector(n, incx, device)
     alpha = -0.75

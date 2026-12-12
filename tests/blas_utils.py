@@ -15,6 +15,9 @@ VECTOR_CASES = (
     (65535, 3, 2),
 )
 
+# With 40 tasks the 8192-value update tiles leave a one-element tail.
+UPDATE_CASES = VECTOR_CASES + ((327681, 1, 1), (327681, 2, 3))
+
 
 class Vector:
     """A device view with a CPU snapshot and guarded storage around each stride."""

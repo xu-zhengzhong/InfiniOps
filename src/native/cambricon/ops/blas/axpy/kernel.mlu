@@ -1,22 +1,22 @@
 #include <bang.h>
 
 #include "native/cambricon/ops/blas/common/launch.h"
-#include "native/cambricon/ops/blas/common/vector.h"
+#include "native/cambricon/ops/blas/common/update.h"
 
 namespace infini::ops::cambricon::blas {
 
 __mlu_global__ void AxpyKernel(const float* x, float alpha, float* y,
                                std::size_t n, std::size_t incx,
                                std::size_t incy) {
-  __nram__ float input[kVectorBlock], result[kVectorBlock];
-  for (std::size_t i = taskId * kVectorBlock; i < n;
-       i += taskDim * kVectorBlock) {
-    const auto count = TileCount(n - i);
-    Load(input, x + i * incx, incx, count);
-    Load(result, y + i * incy, incy, count);
+  __nram__ float input[kUpdateBlock], result[kUpdateBlock];
+  const auto block = UpdateTileSize(n);
+  for (std::size_t i = taskId * block; i < n; i += taskDim * block) {
+    const auto count = n - i < block ? n - i : block;
+    ReadUpdate(input, x + i * incx, incx, count);
+    ReadUpdate(result, y + i * incy, incy, count);
     __bang_mul_scalar(input, input, alpha, count);
     __bang_add(result, result, input, count);
-    Store(y + i * incy, result, incy, count);
+    WriteUpdate(y + i * incy, result, incy, count);
   }
 }
 

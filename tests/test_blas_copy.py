@@ -2,7 +2,7 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import VECTOR_CASES, Vector
+from tests.blas_utils import UPDATE_CASES, Vector
 from tests.utils import get_stream
 
 
@@ -10,7 +10,7 @@ if not hasattr(infini.ops, "BlasCopy"):
     pytest.skip("BlasCopy is unavailable in this build", allow_module_level=True)
 
 
-@pytest.mark.parametrize("n, incx, incy", VECTOR_CASES)
+@pytest.mark.parametrize("n, incx, incy", UPDATE_CASES)
 def test_blas_copy(n, incx, incy, device, implementation_index):
     x = Vector(n, incx, device, special_bits=True)
     y = Vector(n, incy, device)
