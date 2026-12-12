@@ -53,3 +53,16 @@ build omits BLAS.
   Use -2 for the identity, -1 for the full matrix, 0 for unit diagonal
   entries, or 1 for fixed off-diagonal entries `h12=1` and `h21=-1`.
   Coefficients replaced by constants are ignored.
+
+## Scalar reductions
+
+Provide a zero-dimensional FP32 tensor as `out`. Empty inputs write zero.
+
+| Python function | C++ class | Result |
+| --- | --- | --- |
+| `blas_dot(x, y, out)` | `blas::Dot` | Inner product |
+| `blas_asum(x, out)` | `blas::Asum` | Sum of absolute values |
+| `blas_nrm2(x, out)` | `blas::Nrm2` | Euclidean norm computed with scaled sums of squares |
+
+The norm propagates NaN even in the presence of infinity. All reductions
+write to device memory on the caller's stream and require no workspace.

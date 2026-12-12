@@ -1,0 +1,55 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/reduction.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_device__ float Norm(const float* x, std::size_t n, std::size_t incx) {
+  __nram__ float values[kVectorBlock];
+  float scale = 0.0f;
+  CompensatedSum squares;
+  for (std::size_t start = 0; start < n; start += kVectorBlock) {
+    const auto count = TileCount(n - start);
+    Load(values, x + start * incx, incx, count);
+    float next_scale = scale;
+    for (std::size_t i = 0; i < count; ++i) {
+      const float magnitude = fabsf(values[i]);
+      if (isnan(magnitude)) return magnitude;
+      if (magnitude > next_scale) next_scale = magnitude;
+    }
+
+    // Keep looking for NaNs even after encountering infinity.
+    if (next_scale == INFINITY || next_scale == 0.0f) {
+      scale = next_scale;
+      continue;
+    }
+    // Maintain scale^2 * squares without ever squaring an unscaled input.
+    if (next_scale > scale) {
+      const float ratio = scale / next_scale;
+      squares.sum *= ratio * ratio;
+      squares.correction *= ratio * ratio;
+      scale = next_scale;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+      const float normalized = values[i] / scale;
+      squares.Add(normalized * normalized);
+    }
+  }
+  return scale == INFINITY ? scale : scale * sqrtf(squares.Value());
+}
+
+__mlu_global__ void Nrm2Kernel(const float* x, float* out, std::size_t n,
+                               std::size_t incx) {
+  __nram__ float result;
+  result = Norm(x, n, incx);
+  __memcpy(out, &result, sizeof(result), NRAM2GDRAM);
+}
+
+void LaunchNrm2(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
+                std::size_t incx) {
+  const cnrtDim3_t dim{1, 1, 1};
+  Nrm2Kernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, out, n, incx);
+}
+
+}  // namespace infini::ops::cambricon::blas
