@@ -26,6 +26,13 @@ void LaunchRotm(cnrtQueue_t queue, uint32_t tasks, float* x, float* y,
                 const float* param, std::size_t n, std::size_t incx,
                 std::size_t incy);
 
+void LaunchDot(cnrtQueue_t queue, const float* x, const float* y, float* out,
+               std::size_t n, std::size_t incx, std::size_t incy);
+void LaunchAsum(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
+                std::size_t incx);
+void LaunchNrm2(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
+                std::size_t incx);
+
 }  // namespace infini::ops::cambricon::blas
 
 #endif

@@ -1,0 +1,32 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/reduction_cluster.h"
+
+namespace infini::ops::cambricon::blas {
+
+struct AsumRange {
+  const float* x;
+  std::size_t incx;
+
+  __mlu_device__ CompensatedSum operator()(std::size_t begin,
+                                           std::size_t end) const {
+    __nram__ float values[kVectorBlock];
+    CompensatedSum total;
+    for (std::size_t start = begin; start < end; start += kVectorBlock) {
+      const auto count = TileCount(end - start);
+      LoadStrided(values, x + start * incx, incx, count);
+      for (std::size_t i = 0; i < count; ++i) {
+        total.Add(fabsf(values[i]));
+      }
+    }
+    return total;
+  }
+};
+
+void LaunchAsum(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
+                std::size_t incx) {
+  LaunchReduction(queue, AsumRange{x, incx}, n, out);
+}
+
+}  // namespace infini::ops::cambricon::blas

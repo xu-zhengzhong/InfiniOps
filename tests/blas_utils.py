@@ -1,4 +1,7 @@
+import pytest
 import torch
+
+from tests.utils import get_stream
 
 
 # Length and increments for x and y, including both sides of the 1024-value tile.
@@ -14,6 +17,7 @@ VECTOR_CASES = (
     (1025, 1, 1),
     (65535, 3, 2),
 )
+UNARY_CASES = [(n, incx) for n, incx, _ in VECTOR_CASES]
 
 # With 40 tasks the 8192-value update tiles leave a one-element tail.
 UPDATE_CASES = VECTOR_CASES + ((327681, 1, 1), (327681, 2, 3))
@@ -48,3 +52,21 @@ class Vector:
             assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
         else:
             torch.testing.assert_close(actual.double(), expected, rtol=1e-5, atol=1e-5)
+
+
+def check_reduction(op, inputs, expected, implementation_index, *, atol=1e-4):
+    """Check explicit and default dispatch, including the scalar write bounds."""
+    device = inputs[0].device
+    dtype = torch.int32 if isinstance(expected, int) else torch.float32
+
+    for kwargs in ({"implementation_index": implementation_index}, {}):
+        storage = torch.full((3,), -1234, dtype=dtype, device=device)
+        result = op(*inputs, storage[1], stream=get_stream(device), **kwargs)
+        assert result is None
+        before, actual, after = storage.cpu().tolist()
+        assert before == after == -1234
+
+        if dtype == torch.int32:
+            assert actual == expected
+        else:
+            assert actual == pytest.approx(expected, rel=1e-4, abs=atol, nan_ok=True)
