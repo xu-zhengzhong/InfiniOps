@@ -1,0 +1,28 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/rotation.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void RotmKernel(float* x, float* y, const float* param,
+                               std::size_t n, std::size_t incx,
+                               std::size_t incy) {
+  // The flag and coefficients live on the caller's device queue.
+  const float flag = param[0];
+  if (flag == -2.f) return;
+  const float h11 = flag == 0.f ? 1.f : param[1];
+  const float h21 = flag == 1.f ? -1.f : param[2];
+  const float h12 = flag == 1.f ? 1.f : param[3];
+  const float h22 = flag == 0.f ? 1.f : param[4];
+  Rotate(x, y, n, incx, incy, h11, h12, h21, h22);
+}
+
+void LaunchRotm(cnrtQueue_t queue, uint32_t tasks, float* x, float* y,
+                const float* param, std::size_t n, std::size_t incx,
+                std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  RotmKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, y, param, n, incx, incy);
+}
+
+}  // namespace infini::ops::cambricon::blas

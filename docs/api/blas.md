@@ -42,3 +42,14 @@ so interleaved views of the same buffer can be rejected.
 Empty vectors need no updates. To build a subset, list the Python names in
 [`INFINI_OPS_OPS`](../build.md) with `WITH_CAMBRICON=ON`. The default smoke
 build omits BLAS.
+
+## Plane rotations
+
+- `blas_rot(x, y, c, s)` (`blas::Rot`) replaces the pair with
+  `(c*x + s*y, c*y - s*x)` using the original values.
+- `blas_rotm(x, y, param)` (`blas::Rotm`) applies a modified rotation in place.
+  Supply a contiguous five-element FP32 device vector
+  `[flag, h11, h21, h12, h22]`. The caller must provide a valid flag.
+  Use -2 for the identity, -1 for the full matrix, 0 for unit diagonal
+  entries, or 1 for fixed off-diagonal entries `h12=1` and `h21=-1`.
+  Coefficients replaced by constants are ignored.

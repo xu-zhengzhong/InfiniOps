@@ -1,0 +1,20 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/rotation.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void RotKernel(float* x, float* y, float c, float s,
+                              std::size_t n, std::size_t incx,
+                              std::size_t incy) {
+  Rotate(x, y, n, incx, incy, c, s, -s, c);
+}
+
+void LaunchRot(cnrtQueue_t queue, uint32_t tasks, float* x, float* y, float c,
+               float s, std::size_t n, std::size_t incx, std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  RotKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, y, c, s, n, incx, incy);
+}
+
+}  // namespace infini::ops::cambricon::blas
