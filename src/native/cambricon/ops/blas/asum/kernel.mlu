@@ -1,29 +1,32 @@
 #include <bang.h>
 
 #include "native/cambricon/ops/blas/common/launch.h"
-#include "native/cambricon/ops/blas/common/reduction.h"
+#include "native/cambricon/ops/blas/common/reduction_cluster.h"
 
 namespace infini::ops::cambricon::blas {
 
-__mlu_global__ void AsumKernel(const float* x, float* out, std::size_t n,
-                               std::size_t incx) {
-  __nram__ float values[kVectorBlock], result;
-  CompensatedSum total;
-  for (std::size_t start = 0; start < n; start += kVectorBlock) {
-    const auto count = TileCount(n - start);
-    Load(values, x + start * incx, incx, count);
-    for (std::size_t i = 0; i < count; ++i) {
-      total.Add(fabsf(values[i]));
+struct AsumRange {
+  const float* x;
+  std::size_t incx;
+
+  __mlu_device__ CompensatedSum operator()(std::size_t begin,
+                                           std::size_t end) const {
+    __nram__ float values[kVectorBlock];
+    CompensatedSum total;
+    for (std::size_t start = begin; start < end; start += kVectorBlock) {
+      const auto count = TileCount(end - start);
+      LoadStrided(values, x + start * incx, incx, count);
+      for (std::size_t i = 0; i < count; ++i) {
+        total.Add(fabsf(values[i]));
+      }
     }
+    return total;
   }
-  result = total.Value();
-  __memcpy(out, &result, sizeof(result), NRAM2GDRAM);
-}
+};
 
 void LaunchAsum(cnrtQueue_t queue, const float* x, float* out, std::size_t n,
                 std::size_t incx) {
-  const cnrtDim3_t dim{1, 1, 1};
-  AsumKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, out, n, incx);
+  LaunchReduction(queue, AsumRange{x, incx}, n, out);
 }
 
 }  // namespace infini::ops::cambricon::blas

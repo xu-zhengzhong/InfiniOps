@@ -23,22 +23,33 @@ struct CompensatedSum {
     sum = next;
   }
 
+  __mlu_device__ void Merge(const CompensatedSum& other) {
+    Add(other.sum);
+    Add(other.correction);
+  }
+
   __mlu_device__ float Value() const { return sum + correction; }
 };
 
-__mlu_device__ inline float Dot(const float* x, const float* y, std::size_t n,
-                                std::size_t incx, std::size_t incy) {
+__mlu_device__ inline CompensatedSum DotSum(const float* x, const float* y,
+                                            std::size_t n, std::size_t incx,
+                                            std::size_t incy) {
   __nram__ float left[kVectorBlock], right[kVectorBlock];
   CompensatedSum total;
   for (std::size_t start = 0; start < n; start += kVectorBlock) {
     const auto count = TileCount(n - start);
-    Load(left, x + start * incx, incx, count);
-    Load(right, y + start * incy, incy, count);
+    LoadStrided(left, x + start * incx, incx, count);
+    LoadStrided(right, y + start * incy, incy, count);
     for (std::size_t i = 0; i < count; ++i) {
       total.Add(left[i] * right[i]);
     }
   }
-  return total.Value();
+  return total;
+}
+
+__mlu_device__ inline float Dot(const float* x, const float* y, std::size_t n,
+                                std::size_t incx, std::size_t incy) {
+  return DotSum(x, y, n, incx, incy).Value();
 }
 
 }  // namespace infini::ops::cambricon::blas

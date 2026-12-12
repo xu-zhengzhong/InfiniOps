@@ -19,9 +19,12 @@ def test_blas_asum(n, incx, device, implementation_index):
     x.check(x.initial, exact=True)
 
 
+@pytest.mark.parametrize("n", [3, 4097])
 @pytest.mark.parametrize("special", [float("-inf"), float("nan")])
-def test_blas_asum_nonfinite(special, device, implementation_index):
-    x = torch.tensor([-3.0, special, 2.0], dtype=torch.float32, device=device)
+def test_blas_asum_nonfinite(n, special, device, implementation_index):
+    x = torch.full((n,), -3.0, dtype=torch.float32)
+    x[-1] = special
+    x = x.to(device)
     check_reduction(infini.ops.blas_asum, (x,), abs(special), implementation_index)
 
 

@@ -36,7 +36,8 @@ def test_blas_nrm2(n, incx, device, implementation_index):
     ],
 )
 def test_blas_nrm2_scale_change_across_tiles(value, tail, device, implementation_index):
-    x = torch.full((1025,), value, dtype=torch.float32)
+    # The last of four ranges spans two tiles, forcing a local scale change.
+    x = torch.full((4097,), value, dtype=torch.float32)
     x[-1] = tail
     expected = torch.linalg.vector_norm(x.double()).item()
     check_reduction(
@@ -44,9 +45,16 @@ def test_blas_nrm2_scale_change_across_tiles(value, tail, device, implementation
     )
 
 
+@pytest.mark.parametrize("n", [1, 4097])
 @pytest.mark.parametrize("bits", [1, 0x007FFFFF, 0x00800000, 0x7F7FFFFF])
-def test_blas_nrm2_fp32_limits(bits, device, implementation_index):
-    x = torch.tensor([bits], dtype=torch.int32).view(torch.float32)
+def test_blas_nrm2_fp32_limits(n, bits, device, implementation_index):
+    x = torch.zeros(n, dtype=torch.int32)
+    x[-1] = bits
+    x = x.view(torch.float32)
     check_reduction(
-        infini.ops.blas_nrm2, (x.to(device),), x.item(), implementation_index, atol=0
+        infini.ops.blas_nrm2,
+        (x.to(device),),
+        x[-1].item(),
+        implementation_index,
+        atol=0,
     )

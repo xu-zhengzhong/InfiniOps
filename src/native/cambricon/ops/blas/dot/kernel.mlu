@@ -1,22 +1,24 @@
 #include <bang.h>
 
 #include "native/cambricon/ops/blas/common/launch.h"
-#include "native/cambricon/ops/blas/common/reduction.h"
+#include "native/cambricon/ops/blas/common/reduction_cluster.h"
 
 namespace infini::ops::cambricon::blas {
 
-__mlu_global__ void DotKernel(const float* x, const float* y, float* out,
-                              std::size_t n, std::size_t incx,
-                              std::size_t incy) {
-  __nram__ float result;
-  result = Dot(x, y, n, incx, incy);
-  __memcpy(out, &result, sizeof(result), NRAM2GDRAM);
-}
+struct DotRange {
+  const float* x;
+  const float* y;
+  std::size_t incx, incy;
+
+  __mlu_device__ CompensatedSum operator()(std::size_t begin,
+                                           std::size_t end) const {
+    return DotSum(x + begin * incx, y + begin * incy, end - begin, incx, incy);
+  }
+};
 
 void LaunchDot(cnrtQueue_t queue, const float* x, const float* y, float* out,
                std::size_t n, std::size_t incx, std::size_t incy) {
-  const cnrtDim3_t dim{1, 1, 1};
-  DotKernel<<<dim, cnrtFuncTypeBlock, queue>>>(x, y, out, n, incx, incy);
+  LaunchReduction<true>(queue, DotRange{x, y, incx, incy}, n, out);
 }
 
 }  // namespace infini::ops::cambricon::blas

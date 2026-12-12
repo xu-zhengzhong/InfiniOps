@@ -22,10 +22,26 @@ def test_blas_dot(n, incx, incy, device, implementation_index):
     y.check(y.initial, exact=True)
 
 
-def test_blas_dot_cancellation(device, implementation_index):
-    x = torch.tensor([1e8, 1.0, -1e8], device=device, dtype=torch.float32)
+@pytest.mark.parametrize("n", [3, 4097])
+def test_blas_dot_cancellation(n, device, implementation_index):
+    x = torch.zeros(n, dtype=torch.float32)
+    # A later partial must contribute both its rounded sum and correction.
+    x[n // 4 : n // 4 + 2] = torch.tensor([1e8, 1.0])
+    x[-1] = -1e8
+    x = x.to(device)
     check_reduction(
         infini.ops.blas_dot, (x, torch.ones_like(x)), 1.0, implementation_index
+    )
+
+
+def test_blas_dot_partial_overflow(device, implementation_index):
+    limit = torch.finfo(torch.float32).max
+    x = torch.zeros(1024)
+    x[0] = -limit
+    x[256:258] = limit
+    x = x.to(device)
+    check_reduction(
+        infini.ops.blas_dot, (x, torch.ones_like(x)), limit, implementation_index
     )
 
 
