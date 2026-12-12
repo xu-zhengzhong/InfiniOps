@@ -1366,3 +1366,18 @@ def test_w4_public_api_selection_is_explicit(tmp_path):
         module._select_ops_from_config(
             {}, {name: {"headers": None, "implementations": (0,)}}, "ops.json"
         )
+
+
+def test_to_dense_binds_one_sparse_input_and_dispatches_dense_components():
+    module = _load_generator_module()
+    operator = module._parse_operator_header("to_dense")
+    binding = module._generate_pybind11(operator)
+    assert '#include "src/bindings/to_dense.h"' in binding
+    declarations, _ = module._generate_generated_dispatch_entries(operator)
+    calls = [line for line in declarations if line.startswith("void CallToDense(")]
+    assert len(calls) == 2
+    assert any("Tensor indices, Tensor values, Tensor out" in line for line in calls)
+    assert any(
+        "Tensor crow_indices, Tensor col_indices, Tensor values, Tensor out" in line
+        for line in calls
+    )

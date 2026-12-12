@@ -133,3 +133,17 @@ The caller supplies the output and there is no type conversion or autograd.
   order. Column indices must be strictly increasing within each row.
 - All coordinates must be in bounds. The native CPU implementation checks
   index contents before writing the output.
+
+Python accepts a PyTorch COO or CSR input directly. The sparse object is
+unpacked without copying or coalescing the buffers. The function returns
+`None` and supports the usual `stream` and `implementation_index` keywords.
+
+```python
+import infini.ops
+import torch
+
+x = torch.sparse_coo_tensor([[0, 1, 1], [1, 2, 2]], [4.0, 2.0, 3.0], (2, 3))
+out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+infini.ops.to_dense(x, out)
+torch.testing.assert_close(out, x.to_dense())
+```

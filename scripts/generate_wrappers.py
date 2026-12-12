@@ -632,6 +632,11 @@ def _is_data_type_spelling(spelling):
 
 
 def _generate_pybind11(operator):
+    # ToDense takes a single sparse object at the Python boundary. Its
+    # generated dispatch overloads operate on the underlying dense views.
+    if operator.name == "to_dense":
+        return '#include "src/bindings/to_dense.h"\n'
+
     optional_tensor_params = _find_optional_tensor_params(operator.name)
     optional_non_tensor_params = _find_optional_non_tensor_params(operator.name)
     vector_tensor_params = _find_vector_tensor_params(operator.name)

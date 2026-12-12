@@ -13,10 +13,14 @@ namespace infini::ops {
 // Forward-only Tensor.to_dense with a caller-provided FP32 output.
 class ToDense : public Operator<ToDense> {
  public:
+  // Defer the public factory lookup until the installed operator
+  // instantiations are visible to the caller.
+  template <typename = void>
   static void Call(const SparseTensor& input, Tensor out) {
     Call(Handle{}, DefaultConfig(input.device().type()), input, out);
   }
 
+  template <typename = void>
   static void Call(const Handle& handle, const Config& config,
                    const SparseTensor& input, Tensor out) {
     WithComponents(input, out, [&](const auto&... tensors) {
