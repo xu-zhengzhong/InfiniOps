@@ -27,6 +27,11 @@ void SparseToDense(py::object input, py::object out, std::uintptr_t stream,
         "ToDense requires FP32 input and strided FP32 output");
   }
 
+  // The dense descriptor cannot encode PyTorch's lazy negation bit.
+  if (out.attr("is_neg")().cast<bool>()) {
+    throw py::value_error("ToDense cannot write to a lazy negative view");
+  }
+
   const auto shape =
       detail::VectorFromPybind11Handle<Tensor::Shape>(input.attr("shape"));
   const bool coalesced = coo && input.attr("is_coalesced")().cast<bool>();

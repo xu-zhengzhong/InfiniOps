@@ -135,8 +135,9 @@ The caller supplies the output and there is no type conversion or autograd.
   index contents before writing the output.
 
 Python accepts a PyTorch COO or CSR input directly. The sparse object is
-unpacked without copying or coalescing the buffers. The function returns
-`None` and supports the usual `stream` and `implementation_index` keywords.
+unpacked without copying or coalescing the buffers. Lazy negative output
+views (`out.is_neg()`) are unsupported. The function returns `None` and
+supports the usual `stream` and `implementation_index` keywords.
 
 ```python
 import infini.ops

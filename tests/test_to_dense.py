@@ -72,6 +72,17 @@ def test_metadata_errors(device):
     torch.testing.assert_close(matrix, torch.eye(3, device=device))
 
 
+def test_reject_lazy_negative_output(device):
+    storage = torch.zeros((2, 3), device=device)
+    out = torch._neg_view(storage)
+    assert out.is_contiguous() and out.is_neg()
+
+    with pytest.raises(ValueError, match="negative view"):
+        ops.to_dense(torch.ones_like(storage).to_sparse(), out)
+
+    torch.testing.assert_close(storage, torch.zeros_like(storage))
+
+
 def test_overlapping_storage_on_cache_hit(device):
     out = torch.arange(6, device=device, dtype=torch.float32).reshape(2, 3)
     indices = torch.tensor([[0, 1], [1, 2]], device=device)
