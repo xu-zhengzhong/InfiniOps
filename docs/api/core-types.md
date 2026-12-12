@@ -77,3 +77,33 @@ config.set_implementation_index(1);
 
 Use the default config unless a specific backend implementation needs to be
 selected deliberately.
+
+## SparseTensor
+
+`infini::ops::SparseTensor` aliases `infini::rt::SparseTensorView`. It describes a
+two-dimensional COO or CSR matrix using ordinary tensor views for its index
+and value buffers. Use matching InfiniRT headers and libraries with sparse
+view support. The caller owns the buffers and keeps them alive until the
+operation completes, including any asynchronous work.
+
+```cpp
+#include <infini/ops.h>
+
+void Expand(float* output) {
+  using namespace infini::ops;
+  Device cpu{Device::Type::kCpu};
+  std::int64_t coords[]{0, 1, 1, 1, 2, 2};
+  float values[]{4, 2, 3};
+  auto input = SparseTensor::Coo(
+      {coords, {2, 3}, DataType::kInt64, cpu},
+      {values, {3}, DataType::kFloat32, cpu}, {2, 3});
+  Tensor out{output, {2, 3}, DataType::kFloat32, cpu};
+  if (input) ToDense::Call(*input, out);
+}
+```
+
+`SparseTensor::Csr(crow_indices, col_indices, values, shape)` accepts two
+matching INT32 or INT64 index vectors. Both factories return an empty
+optional for invalid metadata. The logical matrix has no single storage
+pointer or stride vector. See [ToDense](operators.md#todense) for the
+conversion contract.

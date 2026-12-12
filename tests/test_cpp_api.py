@@ -958,3 +958,95 @@ _POLYMORPHIC_CONTEXT_SOURCE = textwrap.dedent(
     }
     """
 ).lstrip()
+
+
+def test_cpp_sparse_to_dense(tmp_path):
+    header = _install_prefix() / "include/infini/operator_call_instantiations.h"
+    if '"base/to_dense.h"' not in header.read_text():
+        pytest.skip("ToDense is outside the selected operator set")
+    binary = _compile_cpp(tmp_path, "sparse_to_dense", _SPARSE_TO_DENSE_SOURCE)
+    _run([str(binary)])
+
+
+_SPARSE_TO_DENSE_SOURCE = textwrap.dedent(
+    r"""
+    #define NDEBUG 1
+    #include <infini/ops.h>
+    #include <algorithm>
+    #include <cstdint>
+    #include <limits>
+    #include <stdexcept>
+    #include <type_traits>
+
+    using namespace infini::ops;
+    static_assert(std::is_same_v<Tensor, infini::rt::TensorView>);
+    static_assert(!std::is_convertible_v<SparseTensor, Tensor>);
+
+    template<class F>
+    bool rejected(F call) {
+      try {
+        call();
+      } catch (const std::invalid_argument&) {
+        return true;
+      }
+      return false;
+    }
+
+    int main() {
+      const Device cpu{Device::Type::kCpu};
+      if (ToDense::active_implementation_indices(cpu.type()).empty()) return 0;
+      constexpr auto fp32 = DataType::kFloat32;
+      constexpr auto i64 = DataType::kInt64;
+      std::int64_t coords[]{0, 1, 1, 1, 2, 2};
+      float a[]{4, 2, 3}, b[]{1, 1, 1};
+      float result[6]{};
+      const Tensor indices{coords, {2, 3}, i64, cpu};
+      const Tensor out{result, {2, 3}, fp32, cpu};
+      auto make = [&](float* data) {
+        return SparseTensor::Coo(indices, {data, {3}, fp32, cpu}, {2, 3});
+      };
+      const auto coo = make(a);
+      if (!coo) return 1;
+      ToDense::Call(*coo, out);
+      const float expected[]{0, 4, 0, 0, 0, 5};
+      if (!std::equal(result, result + 6, expected)) return 2;
+
+      std::int32_t rows[]{0, 1, 2}, columns[]{1, 2};
+      float v[]{4, 5};
+      const auto csr = SparseTensor::Csr(
+          {rows, {3}, DataType::kInt32, cpu}, {columns, {2}, DataType::kInt32, cpu},
+          {v, {2}, fp32, cpu}, {2, 3});
+      if (!csr) return 3;
+      std::fill_n(result, 6, -1);
+      ToDense::Call(Handle{}, Config{}, *csr, out);
+      if (!std::equal(result, result + 6, expected)) return 4;
+
+      // Reuse the same descriptor with a new values pointer and new coordinates.
+      coords[3] = 0;
+      ToDense::Call(*make(b), out);
+      const float changed[]{1, 0, 0, 0, 0, 2};
+      if (!std::equal(result, result + 6, changed)) return 5;
+      if (!rejected([&] { ToDense::Call(*make(result + 1), out); })) return 6;
+      if (!rejected([&] { ToDense::Call(*coo, {nullptr, {2, 3}, fp32, cpu}); })) return 7;
+      if (!rejected([&] { ToDense::Call(*coo, {result, {3, 2}, fp32, cpu}); })) return 8;
+      coords[0] = -1;
+      if (!rejected([&] { ToDense::Call(*coo, out); })) return 9;
+      rows[1] = 3;
+      if (!rejected([&] { ToDense::Call(*csr, out); })) return 10;
+      if (!std::equal(result, result + 6, changed)) return 11;
+
+      const auto empty = SparseTensor::Coo({nullptr, {2, 0}, i64, cpu},
+                                            {nullptr, {0}, fp32, cpu}, {2, 3});
+      if (!empty) return 12;
+      ToDense::Call(*empty, out);
+      if (!std::all_of(result, result + 6, [](float f) { return f == 0; })) return 13;
+      const Tensor::Shape huge{3, std::numeric_limits<std::ptrdiff_t>::max() / 2};
+      const auto overflow = SparseTensor::Coo({nullptr, {2, 0}, i64, cpu},
+                                               {nullptr, {0}, fp32, cpu}, huge);
+      if (!overflow || !rejected([&] {
+            ToDense::Call(*overflow, {result, huge, fp32, cpu, {1, 1}});
+          })) return 14;
+      return 0;
+    }
+    """
+).lstrip()

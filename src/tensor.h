@@ -6,6 +6,7 @@
 namespace infini::ops {
 
 using Tensor = infini::rt::TensorView;
+using SparseTensor = infini::rt::SparseTensorView;
 
 }  // namespace infini::ops
 

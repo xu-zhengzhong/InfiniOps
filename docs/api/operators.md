@@ -115,3 +115,21 @@ python -m pytest tests -m smoke -q
 
 Use full builds and broader tests for shared dispatch, wrapper generation,
 backend infrastructure, or high-risk operator changes.
+
+## ToDense
+
+`ToDense::Call(input, out)` and `ToDense::Call(handle, config, input, out)`
+expand an FP32 [SparseTensor](core-types.md#sparsetensor) into a contiguous,
+same-shape FP32 matrix on the same device. The output must be disjoint from
+the byte spans of all input components. Empty entries are set to zero on
+every call. Components can have nonnegative strides.
+
+This is the two-dimensional, scalar-valued forward subset of
+[PyTorch Tensor.to_dense](https://docs.pytorch.org/docs/2.11/generated/torch.Tensor.to_dense.html).
+The caller supplies the output and there is no type conversion or autograd.
+
+- COO takes INT64 indices of shape `[2, nnz]` and sums repeated coordinates.
+- CSR takes INT32 or INT64 row offsets from zero to `nnz` in nondecreasing
+  order. Column indices must be strictly increasing within each row.
+- All coordinates must be in bounds. The native CPU implementation checks
+  index contents before writing the output.
