@@ -1,0 +1,89 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/vector.h"
+#include "native/cambricon/ops/blas/sgemm/launch.h"
+
+namespace infini::ops::cambricon::blas {
+
+constexpr std::size_t kDepth = 32;
+
+template <bool Prefetch>
+__mlu_global__ void SgemmKernel(const float* a, const float* b, float* c,
+                                SgemmParams p) {
+  // Two 32-by-64 panels of B occupy 16 KiB in the pipelined path.
+  __nram__ float left[kSgemmRows][kDepth];
+  __nram__ float panel[Prefetch ? 2 * kDepth : 1][kSgemmCols];
+  __nram__ float sums[kSgemmRows][kSgemmCols], temp[kSgemmCols];
+  const auto row_tiles = (p.m + kSgemmRows - 1) / kSgemmRows;
+  const auto col_tiles = (p.n + kSgemmCols - 1) / kSgemmCols;
+  for (std::size_t tile = taskId; tile < row_tiles * col_tiles;
+       tile += taskDim) {
+    const auto row = tile / col_tiles * kSgemmRows;
+    const auto col = tile % col_tiles * kSgemmCols;
+    const auto rows = p.m - row < kSgemmRows ? p.m - row : kSgemmRows;
+    const auto cols = p.n - col < kSgemmCols ? p.n - col : kSgemmCols;
+    __bang_write_value(&sums[0][0], kSgemmRows * kSgemmCols, 0.0f);
+
+    // One task owns the entire K reduction for this output tile.
+    if constexpr (Prefetch) {
+      __memcpy_async(panel, b + col, cols * sizeof(float), GDRAM2NRAM,
+                     kSgemmCols * sizeof(float), p.b_row * sizeof(float),
+                     kDepth - 1);
+    }
+    for (std::size_t start = 0; start < p.k; start += kDepth) {
+      const auto depth = p.k - start < kDepth ? p.k - start : kDepth;
+      for (std::size_t i = 0; i < rows; ++i) {
+        LoadStrided(left[i], a + (row + i) * p.a_row + start * p.a_col, p.a_col,
+                    depth);
+      }
+      const auto current = start / kDepth % 2 * kDepth;
+      if constexpr (Prefetch) {
+        // Wait for this panel before consuming it or reusing the other one.
+        __sync();
+        const auto next = start + kDepth;
+        if (next < p.k) {
+          const auto count = p.k - next < kDepth ? p.k - next : kDepth;
+          __memcpy_async(panel[kDepth - current], b + next * p.b_row + col,
+                         cols * sizeof(float), GDRAM2NRAM,
+                         kSgemmCols * sizeof(float), p.b_row * sizeof(float),
+                         count - 1);
+        }
+      }
+      for (std::size_t d = 0; d < depth; ++d) {
+        float* right = panel[Prefetch ? current + d : 0];
+        if constexpr (!Prefetch) {
+          LoadStrided(right, b + (start + d) * p.b_row + col * p.b_col, p.b_col,
+                      cols);
+        }
+        for (std::size_t i = 0; i < rows; ++i) {
+          __bang_mul_scalar(temp, right, left[i][d], cols);
+          __bang_add(sums[i], sums[i], temp, cols);
+        }
+      }
+    }
+
+    for (std::size_t i = 0; i < rows; ++i) {
+      float* dst = c + (row + i) * p.c_row + col * p.c_col;
+      if (p.k) __bang_mul_scalar(sums[i], sums[i], p.alpha, cols);
+      if (p.beta != 0.0f) {
+        LoadStrided(temp, dst, p.c_col, cols);
+        __bang_mul_scalar(temp, temp, p.beta, cols);
+        __bang_add(sums[i], sums[i], temp, cols);
+      }
+      StoreStrided(dst, sums[i], p.c_col, cols);
+    }
+  }
+}
+
+void LaunchSgemm(cnrtQueue_t queue, uint32_t tasks, const float* a,
+                 const float* b, float* c, SgemmParams params) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  if (params.k >= kDepth && params.b_col == 1 &&
+      params.b_row <= INT32_MAX / sizeof(float)) {
+    SgemmKernel<true><<<dim, cnrtFuncTypeBlock, queue>>>(a, b, c, params);
+  } else {
+    SgemmKernel<false><<<dim, cnrtFuncTypeBlock, queue>>>(a, b, c, params);
+  }
+}
+
+}  // namespace infini::ops::cambricon::blas
