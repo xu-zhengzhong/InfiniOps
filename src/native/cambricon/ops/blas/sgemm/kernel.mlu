@@ -1,0 +1,58 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/vector.h"
+#include "native/cambricon/ops/blas/sgemm/launch.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void SgemmKernel(const float* a, const float* b, float* c,
+                                SgemmParams p) {
+  constexpr std::size_t kDepth = 32;
+  __nram__ float left[kSgemmRows][kDepth], right[kSgemmCols];
+  __nram__ float sums[kSgemmRows][kSgemmCols], temp[kSgemmCols];
+  const auto row_tiles = (p.m + kSgemmRows - 1) / kSgemmRows;
+  const auto col_tiles = (p.n + kSgemmCols - 1) / kSgemmCols;
+  for (std::size_t tile = taskId; tile < row_tiles * col_tiles;
+       tile += taskDim) {
+    const auto row = tile / col_tiles * kSgemmRows;
+    const auto col = tile % col_tiles * kSgemmCols;
+    const auto rows = p.m - row < kSgemmRows ? p.m - row : kSgemmRows;
+    const auto cols = p.n - col < kSgemmCols ? p.n - col : kSgemmCols;
+    __bang_write_value(&sums[0][0], kSgemmRows * kSgemmCols, 0.0f);
+
+    // One task owns the entire K reduction for this output tile.
+    for (std::size_t start = 0; start < p.k; start += kDepth) {
+      const auto depth = p.k - start < kDepth ? p.k - start : kDepth;
+      for (std::size_t i = 0; i < rows; ++i) {
+        Load(left[i], a + (row + i) * p.a_row + start * p.a_col, p.a_col,
+             depth);
+      }
+      for (std::size_t d = 0; d < depth; ++d) {
+        Load(right, b + (start + d) * p.b_row + col * p.b_col, p.b_col, cols);
+        for (std::size_t i = 0; i < rows; ++i) {
+          __bang_mul_scalar(temp, right, left[i][d], cols);
+          __bang_add(sums[i], sums[i], temp, cols);
+        }
+      }
+    }
+
+    for (std::size_t i = 0; i < rows; ++i) {
+      float* dst = c + (row + i) * p.c_row + col * p.c_col;
+      if (p.k) __bang_mul_scalar(sums[i], sums[i], p.alpha, cols);
+      if (p.beta != 0.0f) {
+        Load(temp, dst, p.c_col, cols);
+        __bang_mul_scalar(temp, temp, p.beta, cols);
+        __bang_add(sums[i], sums[i], temp, cols);
+      }
+      Store(dst, sums[i], p.c_col, cols);
+    }
+  }
+}
+
+void LaunchSgemm(cnrtQueue_t queue, uint32_t tasks, const float* a,
+                 const float* b, float* c, SgemmParams params) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  SgemmKernel<<<dim, cnrtFuncTypeBlock, queue>>>(a, b, c, params);
+}
+
+}  // namespace infini::ops::cambricon::blas

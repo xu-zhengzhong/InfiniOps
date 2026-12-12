@@ -91,3 +91,15 @@ The shape of `op(A)` must be `(len(y), len(x))`. Zero beta skips the read of
 the previous y. GER requires `A.shape == (len(x), len(y))`. Both operations
 skip the product for zero alpha and leave the destination untouched if
 either matrix dimension is zero.
+
+## Matrix multiplication
+
+`blas_sgemm(a, b, alpha, beta, trans_a, trans_b, c)` (`blas::Sgemm`) updates
+`C ← alpha*op(A)*op(B) + beta*C` in FP32. Set each transpose flag independently.
+The shapes of `op(A)`, `op(B)` and `C` must be `(M, K)`, `(K, N)` and `(M, N)`.
+Each matrix can have its own row-major or column-major layout and padding.
+A and B may share storage. C must be disjoint from both inputs.
+
+Zero M or N leaves C untouched. Zero K or alpha skips the product and scales
+C by beta. Zero beta skips the read of the previous C, including when the
+product is skipped. This operation has a separate entry point from `gemm`.
