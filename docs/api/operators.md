@@ -147,3 +147,12 @@ out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
 infini.ops.to_dense(x, out)
 torch.testing.assert_close(out, x.to_dense())
 ```
+
+The NVIDIA implementation uses the supplied stream (default 0) for both
+clearing the output and writing entries. Pass the current CUDA stream
+explicitly when using a non-default stream. Keep the input and output
+storage alive through completion and order any cross-stream uses. COO
+atomic additions can vary in floating-point summation order. The kernels
+guard memory accesses without reading back or synchronizing index data.
+Invalid CUDA index contents have no defined numerical result and may not
+raise an error.

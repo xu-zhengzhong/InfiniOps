@@ -109,3 +109,52 @@ def test_cpu_invalid_indices_preserve_output(device):
         with pytest.raises(ValueError):
             ops.to_dense(x, out)
         torch.testing.assert_close(out, torch.full_like(out, 7))
+
+
+@pytest.mark.smoke
+def test_cuda_nondefault_stream(device, implementation_index):
+    if device != "cuda":
+        pytest.skip("Requires NVIDIA CUDA")
+    stream = torch.cuda.Stream()
+    with torch.cuda.stream(stream):
+        # Spread identical coordinates across several blocks to exercise atomics.
+        indices = torch.ones((2, 4097), device=device, dtype=torch.int64)
+        values = torch.ones(4097, device=device)
+        x = torch.sparse_coo_tensor(indices, values, (2, 3), check_invariants=True)
+        _check(x, implementation_index)
+        csr = torch.eye(513, 7, device=device).to_sparse_csr()
+        _check(csr, implementation_index)
+
+
+def test_cuda_guards_invalid_indices(device):
+    if device != "cuda":
+        pytest.skip("Requires NVIDIA CUDA")
+    # Never pass malformed storage to PyTorch's dense conversion. Check only
+    # that the provider stays inside its own input/output ranges.
+    values = torch.ones(2, device=device)
+    coo = torch.sparse_coo_tensor(
+        [[-1, 2], [0, 3]], values, (2, 3), device=device, check_invariants=False
+    )
+    csr = torch.sparse_csr_tensor(
+        [0, 4, 2], [0, 1], values, (2, 3), device=device, check_invariants=False
+    )
+    for x in (coo, csr):
+        storage = torch.full((4, 3), 17.0, device=device)
+        ops.to_dense(x, storage[1:3], stream=get_stream(device))
+        torch.testing.assert_close(
+            storage[[0, 3]], torch.full((2, 3), 17.0, device=device)
+        )
+
+
+def test_cuda_device_restoration(device):
+    if device != "cuda" or torch.cuda.device_count() < 2:
+        pytest.skip("Requires two NVIDIA CUDA devices")
+    with torch.cuda.device(0):
+        x = torch.eye(3, device="cuda:1").to_sparse()
+        out = torch.empty((3, 3), device="cuda:1")
+        stream = torch.cuda.current_stream(1)
+        ops.to_dense(x, out, stream=stream.cuda_stream)
+        assert torch.cuda.current_device() == 0
+        torch.testing.assert_close(out, x.to_dense())
+        with pytest.raises(ValueError):
+            ops.to_dense(x, torch.empty_like(out, device="cuda:0"))
