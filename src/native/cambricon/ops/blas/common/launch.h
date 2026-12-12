@@ -38,6 +38,15 @@ void LaunchIamax(cnrtQueue_t queue, const float* x, int32_t* out, std::size_t n,
 void LaunchIamin(cnrtQueue_t queue, const float* x, int32_t* out, std::size_t n,
                  std::size_t incx);
 
+void LaunchGemv(cnrtQueue_t queue, uint32_t tasks, const float* a,
+                const float* x, float* y, float alpha, float beta,
+                std::size_t m, std::size_t n, std::size_t row_stride,
+                std::size_t col_stride, std::size_t incx, std::size_t incy);
+void LaunchGer(cnrtQueue_t queue, uint32_t tasks, const float* x,
+               const float* y, float* a, float alpha, std::size_t m,
+               std::size_t n, std::size_t row_stride, std::size_t col_stride,
+               std::size_t incx, std::size_t incy);
+
 }  // namespace infini::ops::cambricon::blas
 
 #endif

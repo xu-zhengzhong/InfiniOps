@@ -1,0 +1,35 @@
+#include <bang.h>
+
+#include "native/cambricon/ops/blas/common/launch.h"
+#include "native/cambricon/ops/blas/common/reduction.h"
+
+namespace infini::ops::cambricon::blas {
+
+__mlu_global__ void GemvKernel(const float* a, const float* x, float* y,
+                               float alpha, float beta, std::size_t m,
+                               std::size_t n, std::size_t row_stride,
+                               std::size_t col_stride, std::size_t incx,
+                               std::size_t incy) {
+  // The provider has already applied transposition to both strides.
+  for (std::size_t row = taskId; row < m; row += taskDim) {
+    float result = 0.0F;
+    if (alpha != 0.0F) {
+      result = alpha * Dot(a + row * row_stride, x, n, col_stride, incx);
+    }
+    if (beta != 0.0F) {
+      result += beta * y[row * incy];
+    }
+    y[row * incy] = result;
+  }
+}
+
+void LaunchGemv(cnrtQueue_t queue, uint32_t tasks, const float* a,
+                const float* x, float* y, float alpha, float beta,
+                std::size_t m, std::size_t n, std::size_t row_stride,
+                std::size_t col_stride, std::size_t incx, std::size_t incy) {
+  const cnrtDim3_t dim{tasks, 1, 1};
+  GemvKernel<<<dim, cnrtFuncTypeBlock, queue>>>(
+      a, x, y, alpha, beta, m, n, row_stride, col_stride, incx, incy);
+}
+
+}  // namespace infini::ops::cambricon::blas

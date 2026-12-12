@@ -79,6 +79,15 @@ inline bool VectorPair(const Tensor& x, const Tensor& y) {
          x.size(0) == y.size(0) && Disjoint(x, y);
 }
 
+inline bool ValidMatrix(const Tensor& a) {
+  // InfiniRT gives a contiguous (m, 0) matrix strides (0, 1).
+  return ValidView(a, 2) && a.stride(0) >= 0 && a.stride(1) >= 0 &&
+         ((a.stride(1) == 1 &&
+           static_cast<std::size_t>(a.stride(0)) >= a.size(1)) ||
+          (a.stride(0) == 1 &&
+           static_cast<std::size_t>(a.stride(1)) >= a.size(0)));
+}
+
 inline uint32_t TaskCount(const Device& device, std::size_t jobs) {
   if (!jobs) return 0;
   int cores = 0, clusters = 0;

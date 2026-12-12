@@ -74,3 +74,20 @@ write the **1-based logical index** of the largest or smallest absolute
 value to a zero-dimensional INT32 device tensor. The first tie wins.
 If any element is NaN, both return its first position. An empty vector
 writes zero. The vector length must fit in INT32.
+
+## Matrix and vector operations
+
+Use a two-dimensional FP32 matrix in row-major or column-major order.
+Padding between rows or columns is allowed. The leading dimension is the
+distance in elements between their starts and must cover a full row or column.
+
+| Python function | C++ class | Effect |
+| --- | --- | --- |
+| `blas_gemv(a, x, alpha, beta, trans, y)` | `blas::Gemv` | `y ← alpha*op(A)*x + beta*y` |
+| `blas_ger(x, y, alpha, a)` | `blas::Ger` | `A ← A + alpha*x*yᵀ` |
+
+For GEMV, `trans=True` selects the transpose independently of storage order.
+The shape of `op(A)` must be `(len(y), len(x))`. Zero beta skips the read of
+the previous y. GER requires `A.shape == (len(x), len(y))`. Both operations
+skip the product for zero alpha and leave the destination untouched if
+either matrix dimension is zero.
