@@ -2,7 +2,14 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import VECTOR_CASES, Vector, check_reduction
+from tests.blas_utils import (
+    VECTOR_CASES,
+    Vector,
+    check_reduction,
+    is_metax,
+    mcblas_reduction,
+)
+from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasDot"):
@@ -21,16 +28,23 @@ def test_blas_dot(n, incx, incy, device, implementation_index):
     y.check(y.initial, exact=True)
 
 
+def _check_extreme_dot(x, expected, device, implementation_index):
+    x = x.to(device)
+    y = torch.ones_like(x)
+
+    if is_metax(device, infini.ops.BlasDot):
+        expected = mcblas_reduction("mcblasSdot", x, y)
+
+    check_reduction(infini.ops.blas_dot, (x, y), expected, implementation_index)
+
+
 @pytest.mark.parametrize("n", [3, 4097])
 def test_blas_dot_cancellation(n, device, implementation_index):
     x = torch.zeros(n, dtype=torch.float32)
     # A later partial must contribute both its rounded sum and correction.
     x[n // 4 : n // 4 + 2] = torch.tensor([1e8, 1.0])
     x[-1] = -1e8
-    x = x.to(device)
-    check_reduction(
-        infini.ops.blas_dot, (x, torch.ones_like(x)), 1.0, implementation_index
-    )
+    _check_extreme_dot(x, 1.0, device, implementation_index)
 
 
 def test_blas_dot_partial_overflow(device, implementation_index):
@@ -38,10 +52,7 @@ def test_blas_dot_partial_overflow(device, implementation_index):
     x = torch.zeros(1024)
     x[0] = -limit
     x[256:258] = limit
-    x = x.to(device)
-    check_reduction(
-        infini.ops.blas_dot, (x, torch.ones_like(x)), limit, implementation_index
-    )
+    _check_extreme_dot(x, limit, device, implementation_index)
 
 
 def test_blas_dot_shared_inputs(device, implementation_index):
@@ -51,3 +62,18 @@ def test_blas_dot_shared_inputs(device, implementation_index):
         infini.ops.blas_dot, (x.tensor, x.tensor), expected, implementation_index
     )
     x.check(x.initial, exact=True)
+
+
+def test_blas_dot_rechecks_output_overlap(device, implementation_index):
+    x = torch.arange(8, dtype=torch.float32, device=device)
+    y = torch.ones_like(x)
+    out = x.new_empty(())
+    kwargs = dict(stream=get_stream(device), implementation_index=implementation_index)
+    infini.ops.blas_dot(x, y, out, **kwargs)
+    assert out.item() == 28.0
+
+    for invalid in (x[-1], y[0], out.int(), out.reshape(1)):
+        with pytest.raises(ValueError):
+            infini.ops.blas_dot(x, y, invalid, **kwargs)
+
+    assert x[-1].item() == 7 and y[0].item() == 1

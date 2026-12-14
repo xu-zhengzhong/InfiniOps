@@ -7,6 +7,10 @@
 #include "base/blas_asum.h"
 #include "base/blas_axpy.h"
 #include "base/blas_copy.h"
+#include "base/blas_dot.h"
+#include "base/blas_iamax.h"
+#include "base/blas_iamin.h"
+#include "base/blas_nrm2.h"
 #include "base/blas_rot.h"
 #include "base/blas_rotm.h"
 #include "base/blas_scal.h"
@@ -165,26 +169,76 @@ class BlasRotm : public blas::Rotm {
 };
 
 template <typename Backend>
-class BlasAsum : public blas::Asum {
+class BlasDot : public blas::Dot {
+ public:
+  static bool supports(const Tensor& x, const Tensor& y, const Tensor& out) {
+    using namespace blas::detail;
+    // Both inputs are read-only and may share storage.
+    return ValidVector<Backend>(x) && ValidVector<Backend>(y) &&
+           ValidView<Backend::kDeviceType>(out, 0) &&
+           x.device() == y.device() && x.device() == out.device() &&
+           x.size(0) == y.size(0) && Disjoint(x, out) && Disjoint(y, out);
+  }
+
+  BlasDot(const Tensor x, const Tensor y, Tensor out)
+      : blas::Dot{x, y, out}, x_{x}, y_{y}, out_{out} {}
+
+  void operator()(const Tensor x, const Tensor y, Tensor out) const override {
+    using namespace blas::detail;
+    if (!supports(x, y, out) || !x_.Matches(x) || !y_.Matches(y) ||
+        !out_.Matches(out))
+      throw std::invalid_argument("blas::Dot: invalid layout or overlap");
+    const auto handle = GetHandle<Backend>(x.device(), stream_, true);
+    CheckStatus(Backend::BlasSdot(handle, static_cast<int>(x.size(0)),
+                                  static_cast<const float*>(x.data()),
+                                  static_cast<int>(x.stride(0)),
+                                  static_cast<const float*>(y.data()),
+                                  static_cast<int>(y.stride(0)),
+                                  static_cast<float*>(out.data())),
+                "DOT");
+  }
+
+ private:
+  blas::detail::Layout x_, y_, out_;
+};
+
+template <typename Backend, typename Op>
+class BlasUnaryReduction : public Op {
+  static constexpr bool kIndex =
+      std::is_same_v<Op, blas::Iamax> || std::is_same_v<Op, blas::Iamin>;
+  using Result = std::conditional_t<kIndex, int, float>;
+
  public:
   static bool supports(const Tensor& x, const Tensor& out) {
     using namespace blas::detail;
-    return ValidVector<Backend>(x) && ValidView<Backend::kDeviceType>(out, 0) &&
+    constexpr auto dtype = kIndex ? DataType::kInt32 : DataType::kFloat32;
+    return ValidVector<Backend>(x) &&
+           ValidView<Backend::kDeviceType>(out, 0, dtype) &&
            x.device() == out.device() && Disjoint(x, out);
   }
 
-  BlasAsum(const Tensor x, Tensor out) : blas::Asum{x, out}, x_{x}, out_{out} {}
+  BlasUnaryReduction(const Tensor x, Tensor out)
+      : Op{x, out}, x_{x}, out_{out} {}
 
   void operator()(const Tensor x, Tensor out) const override {
     using namespace blas::detail;
     if (!supports(x, out) || !x_.Matches(x) || !out_.Matches(out))
-      throw std::invalid_argument("blas::Asum: invalid layout or overlap");
-    const auto handle = GetHandle<Backend>(x.device(), stream_, true);
-    CheckStatus(Backend::BlasSasum(handle, static_cast<int>(x.size(0)),
-                                   static_cast<const float*>(x.data()),
-                                   static_cast<int>(x.stride(0)),
-                                   static_cast<float*>(out.data())),
-                "ASUM");
+      throw std::invalid_argument("BLAS reduction: invalid layout or overlap");
+    const auto handle = GetHandle<Backend>(x.device(), this->stream_, true);
+    const int n = static_cast<int>(x.size(0));
+    const int incx = static_cast<int>(x.stride(0));
+    const auto* input = static_cast<const float*>(x.data());
+    auto* result = static_cast<Result*>(out.data());
+    if constexpr (std::is_same_v<Op, blas::Asum>) {
+      CheckStatus(Backend::BlasSasum(handle, n, input, incx, result), "ASUM");
+    } else if constexpr (std::is_same_v<Op, blas::Nrm2>) {
+      CheckStatus(Backend::BlasSnrm2(handle, n, input, incx, result), "NRM2");
+    } else if constexpr (std::is_same_v<Op, blas::Iamax>) {
+      CheckStatus(Backend::BlasIsamax(handle, n, input, incx, result), "IAMAX");
+    } else {
+      static_assert(std::is_same_v<Op, blas::Iamin>);
+      CheckStatus(Backend::BlasIsamin(handle, n, input, incx, result), "IAMIN");
+    }
   }
 
  private:

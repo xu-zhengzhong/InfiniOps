@@ -18,7 +18,11 @@ struct MetaxBlas : Blas<Device::Type::kMetax> {
   static constexpr auto BlasSswap = mcblasSswap;
   static constexpr auto BlasSrot = mcblasSrot;
   static constexpr auto BlasSrotm = mcblasSrotm;
+  static constexpr auto BlasSdot = mcblasSdot;
   static constexpr auto BlasSasum = mcblasSasum;
+  static constexpr auto BlasSnrm2 = mcblasSnrm2;
+  static constexpr auto BlasIsamax = mcblasIsamax;
+  static constexpr auto BlasIsamin = mcblasIsamin;
   static constexpr auto BlasSgemv = mcblasSgemv;
   static constexpr auto BlasSger = mcblasSger;
   static constexpr auto BlasSgeam = mcblasSgeam;
@@ -63,9 +67,37 @@ class Operator<blas::Rotm, Device::Type::kMetax> : public BlasRotm<MetaxBlas> {
 };
 
 template <>
-class Operator<blas::Asum, Device::Type::kMetax> : public BlasAsum<MetaxBlas> {
+class Operator<blas::Dot, Device::Type::kMetax> : public BlasDot<MetaxBlas> {
  public:
-  using BlasAsum<MetaxBlas>::BlasAsum;
+  using BlasDot<MetaxBlas>::BlasDot;
+};
+
+template <>
+class Operator<blas::Asum, Device::Type::kMetax>
+    : public BlasUnaryReduction<MetaxBlas, blas::Asum> {
+ public:
+  using BlasUnaryReduction<MetaxBlas, blas::Asum>::BlasUnaryReduction;
+};
+
+template <>
+class Operator<blas::Nrm2, Device::Type::kMetax>
+    : public BlasUnaryReduction<MetaxBlas, blas::Nrm2> {
+ public:
+  using BlasUnaryReduction<MetaxBlas, blas::Nrm2>::BlasUnaryReduction;
+};
+
+template <>
+class Operator<blas::Iamax, Device::Type::kMetax>
+    : public BlasUnaryReduction<MetaxBlas, blas::Iamax> {
+ public:
+  using BlasUnaryReduction<MetaxBlas, blas::Iamax>::BlasUnaryReduction;
+};
+
+template <>
+class Operator<blas::Iamin, Device::Type::kMetax>
+    : public BlasUnaryReduction<MetaxBlas, blas::Iamin> {
+ public:
+  using BlasUnaryReduction<MetaxBlas, blas::Iamin>::BlasUnaryReduction;
 };
 
 template <>

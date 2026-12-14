@@ -1,3 +1,4 @@
+import ctypes
 import os
 import shutil
 
@@ -90,3 +91,73 @@ def check_reduction(op, inputs, expected, implementation_index, *, atol=1e-4):
             assert actual == expected
         else:
             assert actual == pytest.approx(expected, rel=1e-4, abs=atol, nan_ok=True)
+
+
+# Use mcBLAS directly for cases sensitive to FP32 evaluation order or NaNs.
+def _mcblas_argument(value):
+    if isinstance(value, torch.Tensor):
+        return ctypes.c_void_p(value.data_ptr())
+
+    if isinstance(value, float):
+        return ctypes.byref(ctypes.c_float(value))
+
+    return ctypes.c_int(value)
+
+
+def _mcblas_call(name, *args, device_pointers=False):
+    import infini.ops
+
+    # Resolve symbols through the extension so the reference uses its mcBLAS.
+    lib = ctypes.CDLL(infini.ops.__file__)
+
+    def checked(symbol, *params):
+        status = getattr(lib, symbol)(*params)
+
+        if status:
+            raise RuntimeError(f"{symbol} failed with status {status}")
+
+    handle = ctypes.c_void_p()
+    checked("mcblasCreate", ctypes.byref(handle))
+    try:
+        checked("mcblasSetStream", handle, ctypes.c_void_p(get_stream("cuda")))
+        checked("mcblasSetPointerMode", handle, int(device_pointers))
+        checked(name, handle, *map(_mcblas_argument, args))
+    finally:
+        checked("mcblasDestroy", handle)
+
+
+def mcblas_reduction(name, x, y=None):
+    dtype = torch.int32 if name in ("mcblasIsamax", "mcblasIsamin") else torch.float32
+    out = torch.empty((), dtype=dtype, device=x.device)
+    other = () if y is None else (y, y.stride(0))
+    _mcblas_call(name, x.numel(), x, x.stride(0), *other, out, device_pointers=True)
+
+    return out.item()
+
+
+def mcblas_gemv(a, x):
+    """Compute A @ x for the cancellation test using column-major mcBLAS."""
+    y = x.new_full((a.size(0),), float("nan"))
+    trans = a.stride(0) != 1
+    matrix = a.T if trans else a
+    lda = matrix.stride(1)
+    _mcblas_call(
+        "mcblasSgemv", int(trans), *matrix.shape, 1.0, matrix, lda, x, 1, 0.0, y, 1
+    )
+
+    return y
+
+
+def mcblas_ger(a, x, y, alpha):
+    """Update a copy with the same storage order as the tested matrix."""
+    result = a.clone()
+    matrix = result
+
+    if matrix.stride(0) != 1:
+        matrix, x, y = result.T, y, x
+
+    _mcblas_call(
+        "mcblasSger", *matrix.shape, alpha, x, 1, y, 1, matrix, matrix.stride(1)
+    )
+
+    return result

@@ -51,6 +51,18 @@ def test_temporary_nz_matmul_operators_are_cpp_only():
     assert module._generates_public_api("matmul")
 
 
+def test_metax_blas_reductions_are_registered(monkeypatch):
+    # Device tests skip unavailable operators to support partial builds.
+    module = _load_generator_module()
+    monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(module, "clang", None)
+    ops = module._get_all_ops(["metax"])
+    provider = pathlib.Path("src/native/cuda/metax/ops/blas/mcblas.h")
+
+    for name in ("blas_dot", "blas_asum", "blas_nrm2", "blas_iamax", "blas_iamin"):
+        assert ops[name] == [module._Implementation(provider, "native")]
+
+
 def test_blas_copy_has_distinct_dispatch_and_flat_bindings(monkeypatch):
     module = _load_generator_module()
     monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])

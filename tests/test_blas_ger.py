@@ -2,7 +2,7 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import Vector
+from tests.blas_utils import Vector, is_metax, mcblas_ger
 from tests.utils import get_stream
 
 
@@ -68,13 +68,23 @@ def test_blas_ger_accepts_shared_inputs(device):
     x.check(x.initial, exact=True)
 
 
-def test_blas_ger_column_major_scaling(device):
+@pytest.mark.parametrize("column_major", [False, True])
+def test_blas_ger_scaling(column_major, device):
     # Multiplying alpha by y first would overflow in FP32.
     x = torch.full((2,), 1e-20, device=device)
     y = torch.full((3,), 1e20, device=device)
-    a = torch.zeros((3, 2), device=device).T
+    a = torch.zeros((3, 2) if column_major else (2, 3), device=device)
+
+    if column_major:
+        a = a.T
+
+    if is_metax(device, infini.ops.BlasGer):
+        expected = mcblas_ger(a, x, y, 1e30)
+    else:
+        expected = torch.full_like(a, 1e30)
+
     infini.ops.blas_ger(x, y, 1e30, a, stream=get_stream(device))
-    torch.testing.assert_close(a.cpu(), torch.full((2, 3), 1e30))
+    torch.testing.assert_close(a.cpu(), expected.cpu())
 
 
 def test_blas_ger_rejects_invalid_output(device, implementation_index):

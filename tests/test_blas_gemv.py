@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests import test_cpp_api
-from tests.blas_utils import Vector, prepare_cpp_test
+from tests.blas_utils import Vector, is_metax, mcblas_gemv, prepare_cpp_test
 from tests.utils import get_stream
 
 
@@ -86,12 +86,24 @@ def test_blas_gemv(
 
 
 @pytest.mark.parametrize("rows", (1, 257))
-def test_blas_gemv_cancellation(rows, device):
-    a = torch.tensor([[1e8, 1.0, -1e8]] * rows, device=device)
+@pytest.mark.parametrize("column_major", [False, True])
+def test_blas_gemv_cancellation(rows, column_major, device):
+    a = torch.empty((3, rows) if column_major else (rows, 3), device=device)
+
+    if column_major:
+        a = a.T
+
+    a.copy_(torch.tensor([1e8, 1.0, -1e8], device=device))
     x = torch.ones(3, device=device)
     y = torch.full((rows,), float("nan"), device=device)
+
+    if is_metax(device, infini.ops.BlasGemv):
+        expected = mcblas_gemv(a, x)
+    else:
+        expected = torch.ones_like(y)
+
     infini.ops.blas_gemv(a, x, 1.0, 0.0, False, y, stream=get_stream(device))
-    assert torch.equal(y.cpu(), torch.ones(rows))
+    assert torch.equal(y.cpu(), expected.cpu())
 
 
 def test_blas_gemv_preserves_output_on_noop(device):

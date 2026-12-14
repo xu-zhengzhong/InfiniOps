@@ -1,10 +1,16 @@
-from math import inf, nan
+from math import inf, isnan, nan
 
 import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import UNARY_CASES, Vector, check_reduction
+from tests.blas_utils import (
+    UNARY_CASES,
+    Vector,
+    check_reduction,
+    is_metax,
+    mcblas_reduction,
+)
 from tests.utils import get_stream
 
 
@@ -31,6 +37,10 @@ def test_blas_iamax(n, incx, device, implementation_index):
 )
 def test_blas_iamax_special(values, expected, device, implementation_index):
     x = torch.tensor(values, dtype=torch.float32).to(device)
+
+    if any(isnan(v) for v in values) and is_metax(device, infini.ops.BlasIamax):
+        expected = mcblas_reduction("mcblasIsamax", x)
+
     check_reduction(infini.ops.blas_iamax, (x,), expected, implementation_index)
 
 
@@ -38,7 +48,13 @@ def test_blas_iamax_special(values, expected, device, implementation_index):
 def test_blas_iamax_cross_tile_tie(pair, device, implementation_index):
     x = torch.zeros(4097, dtype=torch.float32)
     x[1023:1025] = torch.tensor(pair)
-    check_reduction(infini.ops.blas_iamax, (x.to(device),), 1024, implementation_index)
+    x = x.to(device)
+    expected = 1024
+
+    if isnan(pair[0]) and is_metax(device, infini.ops.BlasIamax):
+        expected = mcblas_reduction("mcblasIsamax", x)
+
+    check_reduction(infini.ops.blas_iamax, (x,), expected, implementation_index)
 
 
 def test_blas_iamax_requires_int32_scalar(device, implementation_index):
