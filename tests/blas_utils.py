@@ -1,7 +1,10 @@
+import os
+import shutil
+
 import pytest
 import torch
 
-from tests.utils import get_stream
+from tests.utils import cuda_family_platform, get_stream
 
 
 # Length and increments for x and y, including both sides of the 1024-value tile.
@@ -21,6 +24,23 @@ UNARY_CASES = [(n, incx) for n, incx, _ in VECTOR_CASES]
 
 # With 40 tasks the 8192-value update tiles leave a one-element tail.
 UPDATE_CASES = VECTOR_CASES + ((327681, 1, 1), (327681, 2, 3))
+
+
+def is_metax(device, op):
+    return device == "cuda" and op is not None and cuda_family_platform(op) == "metax"
+
+
+def prepare_cpp_test(device, op, monkeypatch):
+    if device == "mlu":
+        return "kCambricon"
+    if is_metax(device, op):
+        # MACA PyTorch can override CXX with a wrapper that adds unused
+        # device flags to host-only C++ builds, which fails under -Werror.
+        if os.environ.get("CXX", "").endswith("/cu-bridge/bin/gnu"):
+            if mxcc := shutil.which("mxcc"):
+                monkeypatch.setenv("CXX", mxcc)
+        return "kMetax"
+    pytest.skip("requires Cambricon or MetaX")
 
 
 class Vector:

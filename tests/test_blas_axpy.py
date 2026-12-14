@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests import test_cpp_api
-from tests.blas_utils import UPDATE_CASES, Vector
+from tests.blas_utils import UPDATE_CASES, Vector, is_metax, prepare_cpp_test
 from tests.utils import get_stream
 
 
@@ -54,6 +54,48 @@ def test_blas_axpy_device_checks(device, implementation_index):
     assert torch.equal(y.cpu(), torch.zeros(8))
 
 
+def test_blas_axpy_metax_devices(device):
+    if not is_metax(device, infini.ops.BlasAxpy) or torch.cuda.device_count() < 2:
+        pytest.skip("requires two MetaX devices")
+
+    x = torch.ones(8, device=device)
+    y = torch.zeros_like(x)
+    infini.ops.blas_axpy(x, 1.0, y, stream=get_stream(device))
+    with torch.cuda.device(1 if x.device.index == 0 else 0):
+        other_x = torch.ones(8, device=device)
+        other_y = torch.zeros_like(other_x)
+        with pytest.raises(ValueError):
+            infini.ops.blas_axpy(x, 1.0, y)
+        with pytest.raises(ValueError):
+            infini.ops.blas_axpy(other_x, 1.0, y)
+        infini.ops.blas_axpy(other_x, 2.0, other_y, stream=get_stream(device))
+        assert torch.equal(other_y.cpu(), torch.full((8,), 2.0))
+    infini.ops.blas_axpy(x, 3.0, y, stream=get_stream(device))
+    assert torch.equal(y.cpu(), torch.full((8,), 4.0))
+
+
+def test_blas_axpy_metax_pointer_modes(device):
+    if not all(
+        is_metax(device, getattr(infini.ops, name, None))
+        for name in ("BlasAxpy", "BlasAsum", "BlasRotm")
+    ):
+        pytest.skip("requires MetaX AXPY, ASUM and ROTM")
+
+    x = torch.ones(8, device=device)
+    y = torch.zeros_like(x)
+    out = torch.empty((), device=device)
+    swap = torch.tensor([-1.0, 0.0, 1.0, 1.0, 0.0], device=device)
+    stream = get_stream(device)
+    infini.ops.blas_axpy(x, 2.0, y, stream=stream)
+    infini.ops.blas_asum(y, out, stream=stream)
+    infini.ops.blas_axpy(x, 1.0, y, stream=stream)
+    infini.ops.blas_rotm(x, y, swap, stream=stream)
+    infini.ops.blas_axpy(x, 2.0, y, stream=stream)
+    assert out.item() == 16.0
+    assert torch.equal(x.cpu(), torch.full((8,), 3.0))
+    assert torch.equal(y.cpu(), torch.full((8,), 7.0))
+
+
 @pytest.mark.parametrize("stride, offset", [(1, 0), (1, 1), (2, 1)])
 def test_blas_axpy_rechecks_overlap_on_cache_hit(
     stride, offset, device, implementation_index
@@ -72,17 +114,18 @@ def test_blas_axpy_rechecks_overlap_on_cache_hit(
 
 
 def test_blas_axpy_rebinds_stream(device, implementation_index):
-    if device != "mlu":
-        pytest.skip("requires Cambricon streams")
+    if device != "mlu" and not is_metax(device, infini.ops.BlasAxpy):
+        pytest.skip("requires Cambricon or MetaX streams")
 
+    accelerator = getattr(torch, device)
     x = torch.ones(32, device=device)
     y = torch.zeros_like(x)
     infini.ops.blas_axpy(x, 2.0, y, stream=get_stream(device))
-    stream = torch.mlu.Stream()
-    stream.wait_stream(torch.mlu.current_stream())
+    stream = accelerator.Stream()
+    stream.wait_stream(accelerator.current_stream())
     # Delay the original queue. A cached launch there would run after mul_.
-    torch.mlu._sleep(50_000_000)
-    with torch.mlu.stream(stream):
+    accelerator._sleep(50_000_000)
+    with accelerator.stream(stream):
         infini.ops.blas_axpy(
             x,
             2.0,
@@ -91,13 +134,12 @@ def test_blas_axpy_rebinds_stream(device, implementation_index):
             implementation_index=implementation_index,
         )
         y.mul_(3.0)
-    torch.mlu.synchronize()
+    accelerator.synchronize()
     assert torch.equal(y.cpu(), torch.full((32,), 12.0))
 
 
-def test_blas_axpy_cpp_api(tmp_path, device):
-    if device != "mlu":
-        pytest.skip("requires Cambricon")
+def test_blas_axpy_cpp_api(tmp_path, device, monkeypatch):
+    device_type = prepare_cpp_test(device, infini.ops.BlasAxpy, monkeypatch)
     source = r"""
 #define NDEBUG 1
 #include <infini/ops.h>
@@ -107,7 +149,7 @@ def test_blas_axpy_cpp_api(tmp_path, device):
 int main() {
   using namespace infini::ops;
   namespace rt = infini::rt::runtime;
-  const Device device{Device::Type::kCambricon, 0};
+  const Device device{Device::Type::BLAS_DEVICE, 0};
   infini::rt::set_runtime_device_type(device.type());
   float data[] = {2, 3, 4, 5};
   void* ptr = nullptr;
@@ -125,6 +167,12 @@ int main() {
       blas::Axpy::CanMake(config, Tensor{ptr, {2}, fp32, device, {-1}}, 1.f, y) ||
       blas::Axpy::CanMake(config, Tensor{ptr, {2}, fp32, device, {PTRDIFF_MAX}}, 1.f, y))
     return 2;
+  if (device.type() == Device::Type::kMetax) {
+    const Tensor::Stride large = static_cast<Tensor::Stride>(INT32_MAX) + 1;
+    const Tensor single{static_cast<float*>(ptr) + 2, {1}, fp32, device};
+    if (blas::Axpy::CanMake(config, Tensor{ptr, {1}, fp32, device, {large}},
+                            1.f, single)) return 6;
+  }
   blas::Axpy::Call(x, 2.f, y);
   blas::Axpy::Call(Handle{}, config, x, -1.f, y);
   auto prepared = blas::Axpy::Make(x, 1.f, y);
@@ -139,6 +187,6 @@ int main() {
       rt::Free(ptr) != rt::kSuccess) return 4;
   return data[0] == 2 && data[1] == 3 && data[2] == 6 && data[3] == 8 ? 0 : 5;
 }
-"""
+""".replace("BLAS_DEVICE", device_type)
     binary = test_cpp_api._compile_cpp(tmp_path, "blas_axpy", source)
     test_cpp_api._run([str(binary)])
