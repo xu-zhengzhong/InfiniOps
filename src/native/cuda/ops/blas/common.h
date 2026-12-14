@@ -23,6 +23,21 @@ bool ValidPair(const Tensor& x, const Tensor& y) {
          x.stride(0) <= INT_MAX && y.stride(0) <= INT_MAX;
 }
 
+template <typename Backend>
+bool ValidBlasMatrix(const Tensor& a) {
+  return ValidMatrix<Backend::kDeviceType>(a) && a.size(0) <= INT_MAX &&
+         a.size(1) <= INT_MAX && a.stride(0) <= INT_MAX &&
+         a.stride(1) <= INT_MAX;
+}
+
+inline bool RowMajor(const Tensor& a) {
+  return a.stride(1) == 1 && static_cast<std::size_t>(a.stride(0)) >= a.size(1);
+}
+
+inline int MatrixLd(const Tensor& a) {
+  return static_cast<int>(a.stride(RowMajor(a) ? 0 : 1));
+}
+
 template <typename Status>
 void CheckStatus(Status status, const char* operation) {
   if (status != 0) {

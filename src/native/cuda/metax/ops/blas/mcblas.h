@@ -2,6 +2,7 @@
 #define INFINI_OPS_METAX_BLAS_MCBLAS_H_
 
 #include "native/cuda/metax/blas.h"
+#include "native/cuda/ops/blas/matrix.h"
 #include "native/cuda/ops/blas/vector.h"
 
 namespace infini::ops {
@@ -18,6 +19,9 @@ struct MetaxBlas : Blas<Device::Type::kMetax> {
   static constexpr auto BlasSrot = mcblasSrot;
   static constexpr auto BlasSrotm = mcblasSrotm;
   static constexpr auto BlasSasum = mcblasSasum;
+  static constexpr auto BlasSgemv = mcblasSgemv;
+  static constexpr auto BlasSger = mcblasSger;
+  static constexpr auto BlasSgeam = mcblasSgeam;
 };
 
 template <>
@@ -62,6 +66,25 @@ template <>
 class Operator<blas::Asum, Device::Type::kMetax> : public BlasAsum<MetaxBlas> {
  public:
   using BlasAsum<MetaxBlas>::BlasAsum;
+};
+
+template <>
+class Operator<blas::Gemv, Device::Type::kMetax> : public BlasGemv<MetaxBlas> {
+ public:
+  using BlasGemv<MetaxBlas>::BlasGemv;
+};
+
+template <>
+class Operator<blas::Ger, Device::Type::kMetax> : public BlasGer<MetaxBlas> {
+ public:
+  using BlasGer<MetaxBlas>::BlasGer;
+};
+
+template <>
+class Operator<blas::Sgemm, Device::Type::kMetax>
+    : public BlasSgemm<MetaxBlas> {
+ public:
+  using BlasSgemm<MetaxBlas>::BlasSgemm;
 };
 
 }  // namespace infini::ops

@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests import test_cpp_api
-from tests.blas_utils import Vector
+from tests.blas_utils import Vector, prepare_cpp_test
 from tests.utils import get_stream
 
 
@@ -102,14 +102,13 @@ def test_blas_gemv_preserves_output_on_noop(device):
     y.check(y.initial, exact=True)
 
 
-def test_blas_gemv_cpp_empty_matrix(tmp_path, device):
-    if device != "mlu":
-        pytest.skip("requires Cambricon")
+def test_blas_gemv_cpp_empty_matrix(tmp_path, device, monkeypatch):
+    device_type = prepare_cpp_test(device, infini.ops.BlasGemv, monkeypatch)
     source = r"""
 #include <infini/ops.h>
 int main() {
   using namespace infini::ops;
-  const Device device{Device::Type::kCambricon, 0};
+  const Device device{Device::Type::BLAS_DEVICE, 0};
   const auto type = DataType::kFloat32;
   const Tensor a{nullptr, {3, 0}, type, device};
   const Tensor x{nullptr, {0}, type, device};
@@ -121,7 +120,7 @@ int main() {
              ? 0
              : 1;
 }
-"""
+""".replace("BLAS_DEVICE", device_type)
     binary = test_cpp_api._compile_cpp(tmp_path, "blas_gemv_empty", source)
     test_cpp_api._run([str(binary)])
 
