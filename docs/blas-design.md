@@ -2,12 +2,12 @@
 
 ## 1. 功能范围与架构
 
-Cambricon 和 MetaX 均提供 14 个稠密 FP32 BLAS 算子。调用方提供结果存储，算子在指定流上写入设备张量。Python 返回 `None`，C++ 返回 `void`。每个算子在每个支持的后端各注册一个原生实现，索引为 `0`。
+Cambricon 和 MetaX 均提供 14 个稠密 FP32 BLAS 算子。调用方提供结果存储，算子在指定流上写入设备张量。Python 返回 `None`，C++ 返回 `void`。每个算子在这两个后端各有一个原生实现，索引为 `0`。构建时可按算子选择要注册的实现。
 
 | 后端 | 执行方式 | 主要源码 |
 | --- | --- | --- |
 | Cambricon | 在调用方的 CNRT 队列上启动 BANG C 内核 | [算子目录](../src/native/cambricon/ops/blas/) |
-| MetaX | 通过 MACA 的 mcBLAS 在当前设备上执行 | [CUDA 兼容层](../src/native/cuda/ops/blas/)和 [MetaX 注册](../src/native/cuda/metax/ops/blas/mcblas.h) |
+| MetaX | 通过 MACA 的 mcBLAS 在当前设备上执行 | [CUDA 兼容层](../src/native/cuda/ops/blas/)和 [MetaX 注册目录](../src/native/cuda/metax/ops/blas/) |
 
 这些入口没有 CPU、ATen 或 Mars 实现。接口支持实数向量和二维矩阵，不提供批量矩阵乘、稀疏运算、复数、低精度输入、广播或负步长。
 
@@ -17,26 +17,42 @@ Cambricon 和 MetaX 均提供 14 个稠密 FP32 BLAS 算子。调用方提供结
 
 ### 2.1 算子速查
 
+这组接口面向已有的 FP32 BLAS 调用方。为保留原位更新、显式转置、旋转参数和 1 基索引等约定，选择公开的 BLAS 例程作为[对齐目标](operator-api-alignment.md)。除 `ISAMIN` 外，上游均为 [Netlib Reference BLAS 的单精度例程](https://netlib.org/blas/blas.pdf)。`blas_iamin` 对照 [Netlib SCILIB 的 `ISAMIN`](https://netlib.org/scilib/blass.f)。
+
 下表省略 Python 的 `infini.ops.` 和 C++ 的 `infini::ops::` 前缀。C++ 类的 `Call` 与 Python 函数采用相同的业务参数顺序。Python 可另传关键字参数 `stream` 和 `implementation_index`。公式右侧使用更新前的值，`op(A)` 由对应的转置标志决定。
 
-| Level | Python 调用 | C++ 类 | 写入目标与运算 |
-| --- | --- | --- | --- |
-| 1 | `blas_axpy(x, alpha, y)` | `blas::Axpy` | `y ← αx + y` |
-| 1 | `blas_scal(x, alpha)` | `blas::Scal` | `x ← αx` |
-| 1 | `blas_copy(x, y)` | `blas::Copy` | `y ← x`，不做类型转换 |
-| 1 | `blas_swap(x, y)` | `blas::Swap` | 交换 x、y |
-| 1 | `blas_rot(x, y, c, s)` | `blas::Rot` | `(x, y) ← (c·x + s·y, c·y − s·x)` |
-| 1 | `blas_rotm(x, y, param)` | `blas::Rotm` | 按修正旋转矩阵更新 x、y，见第 3.3 节 |
-| 1 | `blas_dot(x, y, out)` | `blas::Dot` | `out ← Σ xᵢ·yᵢ` |
-| 1 | `blas_asum(x, out)` | `blas::Asum` | `out ← Σ abs(xᵢ)` |
-| 1 | `blas_nrm2(x, out)` | `blas::Nrm2` | `out ← √(Σ xᵢ²)` |
-| 1 | `blas_iamax(x, out)` | `blas::Iamax` | 向 out 写入绝对值最大元素的 1 基索引 |
-| 1 | `blas_iamin(x, out)` | `blas::Iamin` | 向 out 写入绝对值最小元素的 1 基索引 |
-| 2 | `blas_gemv(a, x, alpha, beta, trans, y)` | `blas::Gemv` | `y ← α·op(A)·x + βy` |
-| 2 | `blas_ger(x, y, alpha, a)` | `blas::Ger` | `A ← α·x·yᵀ + A` |
-| 3 | `blas_sgemm(a, b, alpha, beta, trans_a, trans_b, c)` | `blas::Sgemm` | `C ← α·op(A)·op(B) + βC` |
+| Level | 上游例程 | Python 调用 | C++ 类 | 写入目标与运算 |
+| --- | --- | --- | --- | --- |
+| 1 | `SAXPY` | `blas_axpy(x, alpha, y)` | `blas::Axpy` | `y ← αx + y` |
+| 1 | `SSCAL` | `blas_scal(alpha, x)` | `blas::Scal` | `x ← αx` |
+| 1 | `SCOPY` | `blas_copy(x, y)` | `blas::Copy` | `y ← x`，不做类型转换 |
+| 1 | `SSWAP` | `blas_swap(x, y)` | `blas::Swap` | 交换 `x`、`y` |
+| 1 | `SROT` | `blas_rot(c, s, x, y)` | `blas::Rot` | `(x, y) ← (c·x + s·y, c·y − s·x)` |
+| 1 | `SROTM` | `blas_rotm(param, x, y)` | `blas::Rotm` | 按修正旋转矩阵更新 `x`、`y`，见第 3.3 节 |
+| 1 | `SDOT` | `blas_dot(x, y, out)` | `blas::Dot` | `out ← Σ xᵢ·yᵢ` |
+| 1 | `SASUM` | `blas_asum(x, out)` | `blas::Asum` | `out ← Σ abs(xᵢ)` |
+| 1 | `SNRM2` | `blas_nrm2(x, out)` | `blas::Nrm2` | `out ← √(Σ xᵢ²)` |
+| 1 | `ISAMAX` | `blas_iamax(x, out)` | `blas::Iamax` | 向 `out` 写入绝对值最大元素的 1 基索引 |
+| 1 | `ISAMIN` | `blas_iamin(x, out)` | `blas::Iamin` | 向 `out` 写入绝对值最小元素的 1 基索引 |
+| 2 | `SGEMV` | `blas_gemv(a, x, trans, alpha, beta, y)` | `blas::Gemv` | `y ← α·op(A)·x + βy` |
+| 2 | `SGER` | `blas_ger(x, y, alpha, a)` | `blas::Ger` | `A ← α·x·yᵀ + A` |
+| 3 | `SGEMM` | `blas_sgemm(a, b, trans_a, trans_b, alpha, beta, c)` | `blas::Sgemm` | `C ← α·op(A)·op(B) + βC` |
 
-**如何选择入口。** 需要广播时使用原有 [Copy](../src/base/copy.h)，等长向量复制可用 `blas_copy`。[Argmax](../src/base/argmax.h) 按元素值取从 0 开始的索引，`blas_iamax` 按绝对值取从 1 开始的索引。现有 [Gemm](../src/base/gemm.h) 单独写入 y，当前有效 β 固定为 0。要在已有 C 上累加矩阵乘积，可调用 `blas_sgemm(a, b, 1.0, 1.0, False, False, c)`。
+**从 BLAS 例程到张量接口**
+
+- 向量长度、矩阵维度、向量增量和主维间距均从张量的形状与步长推导。向量仅接受正步长，矩阵同时支持行主序与列主序。地址重叠限制见第 3.2 节。
+- 按[贡献指南](../CONTRIBUTING.md)将只读张量放在属性之前，所有可写张量放在末尾。因而 SCAL 先传 `alpha`，ROT 先传 `c`、`s`，ROTM 先传只读设备张量 `param`。五项归约将上游标量返回值写入调用方提供的零维设备张量 `out`。
+- 每组内保留上游的参数顺序。`SGEMV` 和 `SGEMM` 先传布尔转置标志，再传 `alpha`、`beta`。所有属性均须显式传入。
+
+**与相近 PyTorch 接口的区别**
+
+- [`torch.dot`](https://docs.pytorch.org/docs/stable/generated/torch.dot.html) 和 `blas_dot` 都对两个等长的一维张量求内积。`torch.dot` 返回张量，关键字参数 `out` 可省略。`blas_dot` 采用 `SDOT` 的单精度约定，与其他 BLAS 归约一样要求传入设备标量 `out`，写入后返回 `None`。
+- [`torch.addmv`](https://docs.pytorch.org/docs/stable/generated/torch.addmv.html)、[`torch.addr`](https://docs.pytorch.org/docs/stable/generated/torch.addr.html) 和 [`torch.addmm`](https://docs.pytorch.org/docs/stable/generated/torch.addmm.html) 将可广播的加数 `input` 放在首位，允许另传 `out`。GEMV、GER 和 SGEMM 直接更新末尾的 `y`、`a` 和 `c`，要求形状完全匹配。GEMV 和 SGEMM 显式指定转置，GER 对原矩阵的系数固定为 1。
+- [`torch.argmax`](https://docs.pytorch.org/docs/stable/generated/torch.argmax.html) 和现有 [Argmax](../src/base/argmax.h) 按元素值取从 0 开始的索引。`blas_iamax` 按绝对值取从 1 开始的索引。
+
+**如何选择仓库入口**
+
+需要广播时使用原有 [Copy](../src/base/copy.h)，等长向量复制可用 `blas_copy`。现有 [Gemm](../src/base/gemm.h) 单独写入 `y`，当前有效 β 固定为 0。要在已有 `c` 上累加矩阵乘积，可调用 `blas_sgemm(a, b, False, False, 1.0, 1.0, c)`。
 
 ### 2.2 Python 调用
 
@@ -90,7 +106,11 @@ void UpdateY(infini::ops::Tensor x, infini::ops::Tensor y, void* stream) {
 
 ### 3.1 数据类型与布局
 
-所有张量须在同一设备上，执行前将该设备设为当前设备。输入数据和普通结果使用 FP32。系数 `alpha`、`beta` 及 ROT 的 `c`、`s` 为主机 `float`，转置标志为 `bool`。两个后端的归约都无需调用方分配工作空间。五项归约都写入形状为 `()` 的零维设备张量，DOT、ASUM、NRM2 写 FP32，IAMAX、IAMIN 写 INT32。例如，索引结果可用 `torch.empty((), device=x.device, dtype=torch.int32)` 分配。
+所有张量须在同一设备上，调用方须在执行前选中该设备。两个后端在每次执行时都会[检查当前设备](../src/common/op_utils/blas.h)，即使遇到空向量更新、`alpha=0` 的 AXPY 等无需写入的调用，也会在提前返回前完成检查。当前设备不匹配时，Python 调用抛出 `ValueError`，输出保持不变。
+
+输入数据和普通结果使用 FP32。系数 `alpha`、`beta` 及 ROT 的 `c`、`s` 为主机 `float`，转置标志为 `bool`。两个后端的归约都无需调用方分配工作空间。五项归约都写入形状为 `()` 的零维设备张量，DOT、ASUM、NRM2 写 FP32，IAMAX、IAMIN 写 INT32。例如，索引结果可用 `torch.empty((), device=x.device, dtype=torch.int32)` 分配。
+
+Python 绑定拒绝 `is_neg()` 为真的惰性取负视图，例如复数张量 `z` 的 `z.conj().imag`。这类视图的取负标记无法从数据地址和步长还原。[函数调用、类构造和实例调用](../tests/test_blas_copy.py)都会在读写前抛出 `ValueError`。只读输入可先用 [`torch.resolve_neg(x)`](https://docs.pytorch.org/docs/stable/generated/torch.resolve_neg.html) 得到实际取负后的张量，再传入算子。可写目标应直接传入需要更新的普通张量。
 
 - **向量**必须是一维正步长视图，空向量也要求正步长。Level 1 的成对向量等长，允许步长不同。步长以元素计，逻辑下标 i 对应偏移 `i × inc`。索引归约写入 `i + 1`，两端均要求长度不超过 `INT32_MAX`。
 - **矩阵**的物理形状为 `(r, c)` 时，行主序接受步长 `(ld, 1)` 且 `ld ≥ c`，列主序接受 `(1, ld)` 且 `ld ≥ r`。主维间距 ld 允许包含填充，写入只覆盖逻辑元素。空矩阵也按此规则判断，例如形状 `(3, 0)` 可用步长 `(0, 1)`。
@@ -102,7 +122,7 @@ void UpdateY(infini::ops::Tensor x, infini::ops::Tensor y, void* stream) {
 | GER | `A.shape == (len(x), len(y))` |
 | SGEMM | `op(A)`、`op(B)`、C 分别为 `(M, K)`、`(K, N)`、`(M, N)` |
 
-例如，A 的形状为 `(3, 5)`，步长为 `(8, 1)`，每行有 3 个填充位置。GEMV 传入 `trans=True` 时，逻辑矩阵为 `(5, 3)`，读取长度 3 的 x，写回长度 5 的 y。
+例如，`a` 的形状为 `(3, 5)`，步长为 `(8, 1)`，每行有 3 个填充位置。调用 `blas_gemv(a, x, True, 1.0, 0.0, y)` 时，逻辑矩阵为 `(5, 3)`，读取长度 3 的 `x`，写回长度 5 的 `y`。
 
 ### 3.2 地址重叠与实例缓存
 
@@ -170,9 +190,11 @@ SGEMM 仅在有效 K 至少为 32、逻辑 B 的列步长为 1 且行字节步�
 
 ### 5.1 库调用与流
 
-[vector.h](../src/native/cuda/ops/blas/vector.h) 和 [matrix.h](../src/native/cuda/ops/blas/matrix.h) 以 `Backend` 为模板参数，负责校验、布局转换和库调用。[mcblas.h](../src/native/cuda/metax/ops/blas/mcblas.h) 通过 `MetaxBlas` 映射 SDK 符号并注册算子，复用[原有 MetaX 适配](../src/native/cuda/metax/blas.h)中的库类型和矩阵乘入口。
+[vector.h](../src/native/cuda/ops/blas/vector.h) 和 [matrix.h](../src/native/cuda/ops/blas/matrix.h) 以 `Backend` 为模板参数，负责校验、布局转换和库调用。共享的 [mcblas.h](../src/native/cuda/metax/ops/blas/mcblas.h) 通过 `MetaxBlas` 映射 SDK 符号，复用[原有 MetaX 适配](../src/native/cuda/metax/blas.h)中的库类型和矩阵乘入口。
 
-[common.h](../src/native/cuda/ops/blas/common.h) 按线程和设备维护独立于原有 Gemm 的句柄。每次取用句柄时检查当前设备，重新绑定调用方的流并设置指针模式。ROTM 的参数向量和五项归约的输出位于设备上，使用设备指针模式。其他调用使用主机指针模式传递标量系数。向量和矩阵数据均留在设备上。
+每个算子在独立的 `<算子名>/mcblas.h` 中注册设备特化，例如 [axpy/mcblas.h](../src/native/cuda/metax/ops/blas/axpy/mcblas.h)。因此可以按算子裁剪实现。[生成器测试](../tests/test_generate_wrappers.py)同时选入 `blas_axpy` 的实现和 `blas_copy` 的公共接口，验证即使两者在同一批次生成，设置了 `public_api_only` 的 `blas_copy` 也不会注册实现。
+
+[common.h](../src/native/cuda/ops/blas/common.h) 按线程和设备维护独立于原有 Gemm 的句柄。每次取用句柄时重新绑定调用方的流并设置指针模式。ROTM 的参数向量和五项归约的输出位于设备上，使用设备指针模式。其他调用使用主机指针模式传递标量系数。向量和矩阵数据均留在设备上。
 
 | 运算 | mcBLAS 入口 |
 | --- | --- |
@@ -259,13 +281,16 @@ for name in os.environ["BLAS_OPS"].split(","):
 PY
 
 export INFINI_OPS_INSTALL_PREFIX="$(python -c 'import infini, pathlib; print(pathlib.Path(infini.__file__).parent)')"
-python -m pytest -q -rs tests/test_generate_torch_ops.py tests/test_generate_wrappers.py
+python -m pytest -q -rs tests/test_generate_public_operator_header.py \
+  tests/test_generate_torch_ops.py tests/test_generate_wrappers.py
 python -m pytest -v -rs tests/test_blas_*.py tests/test_copy.py tests/test_gemm.py \
   --devices "$BLAS_DEVICE"
 ```
 
-核对每个 BLAS 模块在目标设备上都有实际通过的用例，单独检查平台限制和缺少设备导致的跳过。C++ 测试从安装目录读取公共头文件和库，覆盖 AXPY 的直接调用、显式 `Handle`、非法步长和已构造实例的布局复查，以及 GEMV 的空矩阵元数据。
+核对每个 BLAS 模块在目标设备上都有实际通过的用例，单独检查平台限制和缺少设备导致的跳过。[AXPY 的设备检查](../tests/test_blas_axpy.py)需要至少两张可见的加速卡。测试切换当前设备后，分别验证普通调用、零系数调用和空向量调用都会被拒绝。
+
+[公共头文件生成测试](../tests/test_generate_public_operator_header.py)检查以标量开头的 `Make` 和 `CanMake` 重载是否转发到 `OperatorFactory`。C++ 测试从安装目录读取公共头文件和库。[Scal](../tests/test_blas_scal.py) 和 [Rot](../tests/test_blas_rot.py) 分别在首个张量前传入一个和两个标量，验证 `CanMake`、`Make` 和 `Call` 都能从后续张量选择设备。其他用例覆盖 AXPY 的显式 `Handle`、非法步长和已构造实例的布局复查，以及 GEMV 的空矩阵元数据。
 
 14 个 `tests/test_blas_*.py` 模块按算子组织。[blas_utils.py](../tests/blas_utils.py) 集中提供向量构造、归约校验和 mcBLAS 对照函数。普通输入用独立参考值检查结果，同时验证只读输入和填充区。COPY、SWAP 逐位比较，索引结果精确比较。用例覆盖分块边界、非单位步长、混合矩阵布局、转置、零系数、地址重叠及非默认流。
 
-在 MetaX 上，DOT、NRM2、GEMV、GER 的部分极端值用例，以及 IAMAX、IAMIN 含 NaN 的用例，直接调用当前扩展链接的 mcBLAS 作为参考。这些对照可检验适配层是否正确传递布局和参数，无法独立证明库结果的数学精度。
+在 MetaX 上，DOT、NRM2、GEMV、GER 的部分极端值用例会先根据独立参考值和已知的舍入或溢出行为检查 mcBLAS 结果，再校验算子输出。IAMAX、IAMIN 含 NaN 的用例按当前 mcBLAS 版本核对索引，只验证适配层与库的一致性。

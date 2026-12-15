@@ -1,6 +1,8 @@
 import importlib.util
+import json
 import pathlib
 import re
+import subprocess
 import sys
 
 import pytest
@@ -51,16 +53,105 @@ def test_temporary_nz_matmul_operators_are_cpp_only():
     assert module._generates_public_api("matmul")
 
 
-def test_metax_blas_reductions_are_registered(monkeypatch):
+@pytest.mark.parametrize("platform", ("cambricon", "metax"))
+def test_native_blas_operators_are_registered(platform, monkeypatch):
     # Device tests skip unavailable operators to support partial builds.
     module = _load_generator_module()
     monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])
-    monkeypatch.setattr(module, "clang", None)
-    ops = module._get_all_ops(["metax"])
-    provider = pathlib.Path("src/native/cuda/metax/ops/blas/mcblas.h")
+    ops = module._get_all_ops([platform])
+    names = "asum axpy copy dot gemv ger iamax iamin nrm2 rot rotm scal sgemm swap"
 
-    for name in ("blas_dot", "blas_asum", "blas_nrm2", "blas_iamax", "blas_iamin"):
-        assert ops[name] == [module._Implementation(provider, "native")]
+    for name in names.split():
+        (implementation,) = ops[f"blas_{name}"]
+        assert implementation.backend == "native"
+        assert module.ops_config.implementation_slot(implementation.path) == 0
+
+
+@pytest.mark.parametrize("batch_size", (1, 8))
+@pytest.mark.parametrize("api_first", (False, True))
+def test_metax_blas_public_api_only_is_isolated(
+    batch_size, api_first, tmp_path, monkeypatch
+):
+    root = pathlib.Path(__file__).resolve().parents[1]
+    (tmp_path / "src").symlink_to(root / "src", target_is_directory=True)
+    selection = {
+        "blas_axpy": {"implementations": [0]},
+        "blas_copy": {"public_api_only": True},
+    }
+
+    if api_first:
+        selection = dict(reversed(selection.items()))
+
+    (tmp_path / "ops.json").write_text(json.dumps(selection))
+    monkeypatch.setenv("INFINI_OPS_DISPATCH_BATCH_SIZE", str(batch_size))
+    monkeypatch.setenv("INFINI_OPS_WRAPPER_GEN_JOBS", "1")
+    # Use the header parser so testing MetaX selection needs no local SDK.
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-S",
+            root / "scripts/generate_wrappers.py",
+            "--devices",
+            "metax",
+            "--ops-config",
+            "ops.json",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    # Each batch sees all specializations in the union of its provider headers.
+    module = _load_generator_module()
+    generated = tmp_path / "generated/src"
+    sources = list(generated.glob("operator_call_instantiations_*.cc"))
+    assert len(sources) == (2 if batch_size == 1 else 1)
+    dispatched = set()
+
+    for source in sources:
+        text = source.read_text()
+        batch = set(re.findall(r"(blas::\w+)>::active_implementation_indices", text))
+        dispatched.update(batch)
+        visible = set()
+
+        for header in re.findall(r'#include "(native/[^"]+)"', text):
+            contents = (root / "src" / header).read_text()
+            visible.update(module._OPERATOR_DECL_RE.findall(contents))
+
+        assert batch & visible == batch - {"blas::Copy"}
+
+    assert dispatched == {"blas::Axpy", "blas::Copy"}
+
+
+@pytest.mark.parametrize(
+    "name, parameters",
+    (
+        ("blas_scal", "alpha x"),
+        ("blas_rot", "c s x y"),
+        ("blas_rotm", "param x y"),
+        ("blas_gemv", "a x trans alpha beta y"),
+        ("blas_sgemm", "a b trans_a trans_b alpha beta c"),
+    ),
+)
+def test_blas_inplace_argument_order(name, parameters, monkeypatch):
+    module = _load_generator_module()
+    monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(module, "clang", None)
+    op = module._OperatorExtractor()(name)
+    (constructor,) = op.constructors
+    (call,) = op.calls
+    expected = parameters.split()
+
+    # Reordering same-typed arguments such as the three ROTM tensors still compiles.
+    for signature in (constructor, call):
+        assert [arg.spelling for arg in signature.get_arguments()] == expected
+
+    binding = module._generate_pybind11(op)
+    assert re.findall(r'py::arg\("(\w+)"\)', binding) == [
+        *expected,
+        "stream",
+        "implementation_index",
+    ]
 
 
 def test_blas_copy_has_distinct_dispatch_and_flat_bindings(monkeypatch):
@@ -1426,3 +1517,19 @@ def test_w4_public_api_selection_is_explicit(tmp_path):
         module._select_ops_from_config(
             {}, {name: {"headers": None, "implementations": (0,)}}, "ops.json"
         )
+
+
+def test_blas_tensor_conversion_checks_all_python_entry_points(monkeypatch):
+    module = _load_generator_module()
+    monkeypatch.chdir(pathlib.Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(module, "clang", None)
+    extract = module._OperatorExtractor()
+    binding = module._generate_pybind11(extract("blas_copy"))
+
+    # Check both arguments in the constructor, `__call__`, and free function.
+    for name in ("x", "y"):
+        assert binding.count(f"BlasTensorFromPybind11Handle({name})") == 3
+
+    assert "BlasTensorFromPybind11Handle" not in module._generate_pybind11(
+        extract("copy")
+    )

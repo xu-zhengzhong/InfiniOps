@@ -5,12 +5,12 @@
 
 namespace infini::ops::blas {
 
-// Rotate in place using (c*x + s*y, c*y - s*x) from the original pair.
+// Rotate in place using `(c*x + s*y, c*y - s*x)` from the original pair.
 class Rot : public Operator<Rot> {
  public:
-  Rot(Tensor x, Tensor y, float c, float s) {}
+  Rot(float c, float s, Tensor x, Tensor y) {}
 
-  virtual void operator()(Tensor x, Tensor y, float c, float s) const = 0;
+  virtual void operator()(float c, float s, Tensor x, Tensor y) const = 0;
 };
 
 }  // namespace infini::ops::blas

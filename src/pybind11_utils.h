@@ -11,6 +11,7 @@
 
 #include "data_type.h"
 #include "host_range_profiler.h"
+#include "operator.h"
 #include "tensor.h"
 #include "torch/device_.h"
 
@@ -274,6 +275,16 @@ inline Tensor TensorFromPybind11Handle(py::handle obj) {
   [[maybe_unused]] HostRangeScope host_range_tensor_conversion{
       HostRangeLayer::kTensorConversion};
   return detail::TensorFromPybind11HandleImpl(obj);
+}
+
+inline Tensor BlasTensorFromPybind11Handle(py::handle obj) {
+  // Resolving a lazy negation into a temporary would lose in-place writes.
+  // Asynchronous BLAS calls could also outlive the temporary.
+  const auto is_neg = py::getattr(obj, "is_neg", py::none());
+  detail::RequireSupported(
+      is_neg.is_none() || !is_neg().cast<bool>(),
+      "BLAS does not support tensor views with `is_neg()` set.");
+  return TensorFromPybind11Handle(obj);
 }
 
 inline std::optional<Tensor> OptionalTensorFromPybind11Handle(

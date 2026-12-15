@@ -5,7 +5,7 @@
 
 namespace infini::ops::cambricon::blas {
 
-// One Union1 on mtp_592. Keep short inputs on one core.
+// One `Union1` on `mtp_592`. Keep short inputs on one core.
 inline constexpr unsigned kReductionCores = 4;
 
 template <bool RetryNonfinite, typename Op, typename Output>

@@ -7,8 +7,12 @@ namespace infini::ops::cambricon::blas {
 
 struct DotRange {
   const float* x;
+
   const float* y;
-  std::size_t incx, incy;
+
+  std::size_t incx;
+
+  std::size_t incy;
 
   __mlu_device__ CompensatedSum operator()(std::size_t begin,
                                            std::size_t end) const {

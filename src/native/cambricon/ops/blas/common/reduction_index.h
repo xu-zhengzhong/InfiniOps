@@ -10,10 +10,12 @@ namespace infini::ops::cambricon::blas {
 template <bool FindMax>
 struct IndexRange {
   const float* x;
+
   std::size_t incx;
 
   struct Partial {
     uint32_t best = 0;
+
     int32_t index = 0;
 
     __mlu_device__ bool IsNan() const { return best > 0x7f800000U; }

@@ -2,12 +2,12 @@ import infini.ops
 import pytest
 import torch
 
-from tests.blas_utils import Vector, is_metax, mcblas_ger
+from tests.blas_utils import Vector, check_wrong_device, is_metax, mcblas_ger
 from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasGer"):
-    pytest.skip("BlasGer is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasGer` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize(
@@ -38,9 +38,12 @@ def test_blas_ger(
     initial[:, width:] = -12345.0
     storage = initial.to(device)
     a = storage[:, :width]
+
     if column_major:
         a = a.T
+
     expected = a.cpu().double()
+
     if alpha:
         expected += alpha * torch.outer(x.initial.double(), y.initial.double())
 
@@ -69,8 +72,8 @@ def test_blas_ger_accepts_shared_inputs(device):
 
 
 @pytest.mark.parametrize("column_major", [False, True])
-def test_blas_ger_scaling(column_major, device):
-    # Multiplying alpha by y first would overflow in FP32.
+@pytest.mark.parametrize("alpha", [1e12, 1e30])
+def test_blas_ger_scaling(column_major, alpha, device):
     x = torch.full((2,), 1e-20, device=device)
     y = torch.full((3,), 1e20, device=device)
     a = torch.zeros((3, 2) if column_major else (2, 3), device=device)
@@ -78,13 +81,27 @@ def test_blas_ger_scaling(column_major, device):
     if column_major:
         a = a.T
 
-    if is_metax(device, infini.ops.BlasGer):
-        expected = mcblas_ger(a, x, y, 1e30)
-    else:
-        expected = torch.full_like(a, 1e30)
+    expected = (alpha * torch.outer(x.cpu().double(), y.cpu().double())).float()
 
-    infini.ops.blas_ger(x, y, 1e30, a, stream=get_stream(device))
-    torch.testing.assert_close(a.cpu(), expected.cpu())
+    if is_metax(device, infini.ops.BlasGer):
+        reference = mcblas_ger(a, x, y, alpha).cpu()
+
+        # MACA 3.2.1 scales `y` first for row-major output, overflowing at 1e30.
+        if not column_major and alpha == 1e30 and torch.isposinf(reference).all():
+            expected.fill_(float("inf"))
+
+        torch.testing.assert_close(reference, expected)
+
+    infini.ops.blas_ger(x, y, alpha, a, stream=get_stream(device))
+    torch.testing.assert_close(a.cpu(), expected)
+
+
+def test_blas_ger_checks_device_on_noop(device, implementation_index):
+    x = torch.ones(2, device=device)
+    a = torch.zeros((2, 2), device=device)
+    check_wrong_device(
+        infini.ops.BlasGer, infini.ops.blas_ger, (x, x, 0.0, a), implementation_index
+    )
 
 
 def test_blas_ger_rejects_invalid_output(device, implementation_index):
@@ -94,6 +111,7 @@ def test_blas_ger_rejects_invalid_output(device, implementation_index):
     kwargs = dict(stream=get_stream(device), implementation_index=implementation_index)
     infini.ops.blas_ger(x, y, 1.0, a, **kwargs)
     before = a.cpu().clone()
+
     for left, right, out in (
         (a[0, :2], y, a),
         (x, a[0], a),
@@ -102,4 +120,5 @@ def test_blas_ger_rejects_invalid_output(device, implementation_index):
     ):
         with pytest.raises(ValueError):
             infini.ops.blas_ger(left, right, 1.0, out, **kwargs)
+
     assert torch.equal(a.cpu(), before)

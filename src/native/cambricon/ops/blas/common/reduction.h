@@ -10,6 +10,7 @@ namespace infini::ops::cambricon::blas {
 
 struct CompensatedSum {
   float sum = 0.0f;
+
   float correction = 0.0f;
 
   __mlu_device__ void Add(float term) {

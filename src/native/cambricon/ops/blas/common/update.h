@@ -5,7 +5,7 @@
 
 namespace infini::ops::cambricon::blas {
 
-// ROT has the largest footprint: four FP32 tiles use 128 KiB of NRAM.
+// ROT uses the most NRAM, with four FP32 tiles occupying 128 KiB.
 inline constexpr std::size_t kUpdateBlock = 8192;
 
 __mlu_device__ inline std::size_t UpdateTileSize(std::size_t n) {
@@ -17,7 +17,7 @@ __mlu_device__ inline std::size_t UpdateTileSize(std::size_t n) {
 }
 
 // Keep DMA checks and scalar fallback out of the contiguous inner loop.
-// Inlining both paths increases short-vector latency on mtp_592.
+// Inlining both paths increases short-vector latency on `mtp_592`.
 __mlu_device__ static __attribute__((noinline)) void ReadUpdateStrided(
     float* dst, const float* src, std::size_t inc, std::size_t count) {
   LoadStrided(dst, src, inc, count);

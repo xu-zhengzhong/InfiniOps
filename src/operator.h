@@ -152,6 +152,16 @@ Device::Type FirstDeviceType(const First& first, const Rest&... rest) {
   }
 }
 
+// Keep the leading scalar deducible after the explicitly instantiated tail.
+template <typename Scalar>
+using EnableScalar = std::enable_if_t<std::is_arithmetic_v<Scalar>, int>;
+
+// Cached and prepared calls must reject invalid arguments just as selection
+// does. Keep the diagnostic at the same boundary for all three paths.
+inline void RequireSupported(bool supported, const char* message) {
+  if (!supported) throw std::invalid_argument(message);
+}
+
 template <typename TensorLike, typename = void>
 class IsTensorLike : public std::false_type {};
 
@@ -392,18 +402,7 @@ class Operator : public OperatorBase {
   template <typename... Args>
   static std::unique_ptr<Operator> Make(const Config& config,
                                         const Tensor tensor, Args&&... args) {
-    const auto dev_type = tensor.device().type();
-    if (!TuningManager::Instance().IsEnabled() ||
-        !config.needs_implementation_resolution()) {
-      return MakeWithDevice(config, dev_type, tensor,
-                            std::forward<Args>(args)...);
-    }
-
-    auto resolved_config = config.Clone();
-    resolved_config->set_implementation_index(
-        detail::ResolveImplementationIndex<Key>(config, dev_type, tensor,
-                                                args...));
-    return MakeWithDevice(*resolved_config, dev_type, tensor,
+    return MakeWithDevice(config, tensor.device().type(), tensor,
                           std::forward<Args>(args)...);
   }
 
@@ -419,18 +418,7 @@ class Operator : public OperatorBase {
                                         Args&&... args) {
     assert(!tensors.empty() && "operator tensor list input cannot be empty");
 
-    const auto dev_type = tensors.front().device().type();
-    if (!TuningManager::Instance().IsEnabled() ||
-        !config.needs_implementation_resolution()) {
-      return MakeWithDevice(config, dev_type, tensors,
-                            std::forward<Args>(args)...);
-    }
-
-    auto resolved_config = config.Clone();
-    resolved_config->set_implementation_index(
-        detail::ResolveImplementationIndex<Key>(config, dev_type, tensors,
-                                                args...));
-    return MakeWithDevice(*resolved_config, dev_type, tensors,
+    return MakeWithDevice(config, tensors.front().device().type(), tensors,
                           std::forward<Args>(args)...);
   }
 
@@ -440,6 +428,21 @@ class Operator : public OperatorBase {
     assert(!tensors.empty() && "operator tensor list input cannot be empty");
 
     return Make(ImplicitConfig(tensors.front().device().type()), tensors,
+                std::as_const(args)...);
+  }
+
+  // Operations with only attributes and writable tensors dispatch on the
+  // first tensor after the attributes.
+  template <typename... Args, typename Scalar, detail::EnableScalar<Scalar> = 0>
+  static std::unique_ptr<Operator> Make(const Config& config,
+                                        const Scalar scalar, Args&&... args) {
+    return MakeWithDevice(config, detail::FirstDeviceType(args...), scalar,
+                          std::forward<Args>(args)...);
+  }
+
+  template <typename... Args, typename Scalar, detail::EnableScalar<Scalar> = 0>
+  static std::unique_ptr<Operator> Make(Scalar scalar, Args&&... args) {
+    return Make(ImplicitConfig(detail::FirstDeviceType(args...)), scalar,
                 std::as_const(args)...);
   }
 
@@ -463,6 +466,14 @@ class Operator : public OperatorBase {
            SelectWithDevice(
                config, tensors.front().device().type(), false,
                [](auto, auto, auto, auto&...) {}, tensors, args...);
+  }
+
+  template <typename... Args, typename Scalar, detail::EnableScalar<Scalar> = 0>
+  static bool CanMake(const Config& config, const Scalar scalar,
+                      const Args&... args) {
+    return SelectWithDevice(
+        config, detail::FirstDeviceType(args...), false,
+        [](auto, auto, auto, auto&...) {}, scalar, args...);
   }
 
   template <typename... Args>
@@ -564,6 +575,12 @@ class Operator : public OperatorBase {
   template <typename... Args>
   static void Call(const Tensor tensor, const Args&... args) {
     return Call({}, ImplicitConfig(tensor.device().type()), tensor, args...);
+  }
+
+  template <typename... Args, typename Scalar, detail::EnableScalar<Scalar> = 0>
+  static void Call(Scalar scalar, const Args&... args) {
+    return Call({}, ImplicitConfig(detail::FirstDeviceType(args...)), scalar,
+                args...);
   }
 
   template <
@@ -668,9 +685,18 @@ class Operator : public OperatorBase {
   template <typename... Args>
   static std::unique_ptr<Operator> MakeWithDevice(
       const Config& config, Device::Type dispatch_device_type, Args&&... args) {
+    std::unique_ptr<Config> resolved;
+    if (TuningManager::Instance().IsEnabled() &&
+        config.needs_implementation_resolution()) {
+      resolved = config.Clone();
+      resolved->set_implementation_index(
+          detail::ResolveImplementationIndex<Key>(config, dispatch_device_type,
+                                                  args...));
+    }
+    const auto& effective_config = resolved ? *resolved : config;
     std::unique_ptr<Operator> op_ptr;
     SelectWithDevice(
-        config, dispatch_device_type, true,
+        effective_config, dispatch_device_type, true,
         [&](auto device_tag, auto implementation_tag, auto config_aware_tag,
             auto&... selected_args) {
           constexpr Device::Type kDev = decltype(device_tag)::value;
@@ -678,11 +704,12 @@ class Operator : public OperatorBase {
               decltype(implementation_tag)::value;
           using Provider = Operator<Key, kDev, kImplementationIndex>;
           if constexpr (decltype(config_aware_tag)::value) {
-            op_ptr = std::make_unique<Provider>(config, selected_args...);
+            op_ptr =
+                std::make_unique<Provider>(effective_config, selected_args...);
           } else {
             op_ptr = std::make_unique<Provider>(selected_args...);
           }
-          op_ptr->set_config(config);
+          op_ptr->set_config(effective_config);
           op_ptr->config_ptr_->set_implementation_index(kImplementationIndex);
         },
         std::forward<Args>(args)...);
@@ -734,15 +761,13 @@ class Operator : public OperatorBase {
                 supported = detail::ProviderSupports<Provider>(
                     0, std::as_const(dispatched_args)...);
               }
-              if (!supported) {
-                if (automatic) return;
-                if (strict) {
-                  throw std::invalid_argument(
-                      "requested operator implementation does not support "
-                      "these parameters");
-                }
-                return;
+              if (strict && !automatic) {
+                detail::RequireSupported(
+                    supported,
+                    "requested operator implementation does not "
+                    "support these parameters");
               }
+              if (!supported) return;
               matched = true;
               selected(device_tag, implementation_tag,
                        std::bool_constant<kConfigConstructor>{},

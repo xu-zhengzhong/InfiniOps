@@ -9,32 +9,32 @@ namespace infini::ops {
 template <>
 class Operator<blas::Rot, Device::Type::kCambricon> : public blas::Rot {
  public:
-  static bool supports(const Tensor& x, const Tensor& y, float, float) {
-    using namespace cambricon::blas;
-    return VectorPair(x, y);
+  static bool supports(float, float, const Tensor& x, const Tensor& y) {
+    return cambricon::blas::VectorPair(x, y);
   }
 
-  Operator(Tensor x, Tensor y, float c, float s)
-      : blas::Rot{x, y, c, s},
+  Operator(float c, float s, Tensor x, Tensor y)
+      : blas::Rot{c, s, x, y},
         x_{x},
         y_{y},
         tasks_{cambricon::blas::VectorTasks(x)} {}
 
-  void operator()(Tensor x, Tensor y, float c, float s) const override {
-    if (!supports(x, y, c, s) || !x_.Matches(x) || !y_.Matches(y)) {
-      throw std::invalid_argument(
-          "blas::Rot: invalid or changed tensor layout or overlap");
-    }
+  void operator()(float c, float s, Tensor x, Tensor y) const override {
+    const auto queue = cambricon::blas::CheckedQueue(
+        x.device(), stream_,
+        supports(c, s, x, y) && x_.Matches(x) && y_.Matches(y));
     if (!x.size(0)) return;
-    cambricon::blas::LaunchRot(cambricon::blas::Queue(x.device(), stream_),
-                               tasks_, static_cast<float*>(x.data()),
+    cambricon::blas::LaunchRot(queue, tasks_, static_cast<float*>(x.data()),
                                static_cast<float*>(y.data()), c, s, x.size(0),
                                x.stride(0), y.stride(0));
     cambricon::blas::CheckLaunch();
   }
 
  private:
-  cambricon::blas::Layout x_, y_;
+  cambricon::blas::Layout x_;
+
+  cambricon::blas::Layout y_;
+
   uint32_t tasks_;
 };
 

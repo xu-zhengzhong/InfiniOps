@@ -7,6 +7,7 @@ namespace infini::ops::cambricon::blas {
 
 struct AsumRange {
   const float* x;
+
   std::size_t incx;
 
   __mlu_device__ CompensatedSum operator()(std::size_t begin,

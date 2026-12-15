@@ -739,10 +739,8 @@ def _generate_pybind11(operator):
                 args.append(f"VectorOptionalTensorFromPybind11Handle({arg.spelling})")
             elif _is_optional_tensor(arg):
                 args.append(f"OptionalTensorFromPybind11Handle({arg.spelling})")
-            elif _is_vector_tensor(arg):
-                args.append(f"VectorTensorFromPybind11Handle({arg.spelling})")
-            elif "Tensor" in arg.type.spelling:
-                args.append(f"TensorFromPybind11Handle({arg.spelling})")
+            elif _is_vector_tensor(arg) or "Tensor" in arg.type.spelling:
+                args.append(_tensor_conversion_expr(arg))
             elif _is_data_type(arg):
                 args.append(f"DataTypeFromPybind11Handle({arg.spelling})")
             else:
@@ -776,6 +774,10 @@ def _generate_pybind11(operator):
     def _tensor_conversion_expr(arg):
         if _is_vector_tensor(arg):
             return f"VectorTensorFromPybind11Handle({arg.spelling})"
+
+        if _op_namespace_parts(op_name) == ("blas",):
+            return f"BlasTensorFromPybind11Handle({arg.spelling})"
+
         return f"TensorFromPybind11Handle({arg.spelling})"
 
     def _default_impl_index_expr(node, converted_first_tensor_name=None):

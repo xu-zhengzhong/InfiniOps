@@ -18,7 +18,7 @@ __mlu_global__ void GerKernel(const float* outer, const float* inner, float* a,
     const std::size_t row = tile % m;
     const std::size_t col = tile / m * kVectorBlock;
     const std::size_t count = TileCount(n - col);
-    // Keep a segment across rows. Scale x first in either orientation.
+    // Keep a segment across rows. Scale `x` first in either orientation.
     if (col != previous) {
       LoadStrided(segment, inner + col * inner_inc, inner_inc, count);
       if (column_major) __bang_mul_scalar(segment, segment, alpha, count);

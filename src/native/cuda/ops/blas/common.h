@@ -3,14 +3,12 @@
 
 #include <climits>
 #include <map>
-#include <stdexcept>
-#include <string>
 
 #include "common/op_utils/blas.h"
 
 namespace infini::ops::blas::detail {
 
-// The single-precision BLAS entry points take int lengths, increments and ld.
+// The single-precision BLAS entry points take `int` lengths and strides.
 template <typename Backend>
 bool ValidVector(const Tensor& x) {
   return ValidView<Backend::kDeviceType>(x, 1) && x.size(0) <= INT_MAX &&
@@ -38,24 +36,13 @@ inline int MatrixLd(const Tensor& a) {
   return static_cast<int>(a.stride(RowMajor(a) ? 0 : 1));
 }
 
-template <typename Status>
-void CheckStatus(Status status, const char* operation) {
-  if (status != 0) {
-    throw std::runtime_error(std::string("BLAS ") + operation + " failed: " +
-                             std::to_string(static_cast<int>(status)));
-  }
-}
-
 template <typename Backend>
 struct HandleOwner {
-  explicit HandleOwner(int device) : device{device} {
-    const auto status = Backend::BlasCreate(&handle);
-    if (status != 0 && handle) Backend::BlasDestroy(handle);
-    CheckStatus(status, "handle creation");
-    if (!handle) throw std::runtime_error("BLAS returned a null handle");
-  }
+  explicit HandleOwner(int device)
+      : device{device}, handle{CreateHandle<Backend>("creating BLAS handle")} {}
 
   HandleOwner(const HandleOwner&) = delete;
+
   HandleOwner& operator=(const HandleOwner&) = delete;
 
   ~HandleOwner() {
@@ -69,17 +56,14 @@ struct HandleOwner {
   }
 
   int device;
-  typename Backend::BlasHandle handle{};
+
+  typename Backend::BlasHandle handle;
 };
 
 template <typename Backend>
 auto GetHandle(const Device& device, void* stream, bool device_pointers) {
-  int current = -1;
-  CheckStatus(Backend::GetDevice(&current), "current device query");
-  if (current != device.index())
-    throw std::invalid_argument("BLAS tensor is not on the current device");
-
-  // Keep pointer mode changes local to the BLAS operators, separate from Gemm.
+  const int current = device.index();
+  // Keep pointer mode changes local to these operators, separate from `Gemm`.
   thread_local std::map<int, HandleOwner<Backend>> handles;
   const auto handle =
       handles.try_emplace(current, current).first->second.handle;

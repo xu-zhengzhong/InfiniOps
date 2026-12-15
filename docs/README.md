@@ -29,6 +29,9 @@ Start with these pages:
   configuration objects.
 - [Operators](api/operators.md): the operator API model, dispatch, caching, and
   implementation layout.
+- [FP32 BLAS](blas-design.md) covers the 14 Cambricon and MetaX operators,
+  their BLAS counterparts, and build and test instructions in Chinese.
+  See also the [migration and verification guide](blas-review.md).
 - [Operator API Alignment](operator-api-alignment.md): select an upstream API,
   design canonical signatures, and review names, parameters, overloads, and
   return contracts.

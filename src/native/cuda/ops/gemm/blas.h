@@ -1,11 +1,10 @@
 #ifndef INFINI_OPS_CUDA_GEMM_BLAS_H_
 #define INFINI_OPS_CUDA_GEMM_BLAS_H_
 
-#include <stdexcept>
-#include <string>
 #include <utility>
 
 #include "base/gemm.h"
+#include "common/op_utils/blas_status.h"
 #include "native/cuda/blas_utils.h"
 
 namespace infini::ops {
@@ -40,9 +39,10 @@ class BlasGemm : public Gemm {
                   std::optional<int> trans_a, std::optional<int> trans_b,
                   Tensor y) const override {
     const auto handle = GetHandle();
-    CheckStatus(Backend::BlasSetStream(
-                    handle, static_cast<typename Backend::Stream>(stream_)),
-                "setting the GEMM stream");
+    blas::detail::CheckStatus(
+        Backend::BlasSetStream(handle,
+                               static_cast<typename Backend::Stream>(stream_)),
+        "setting the GEMM stream");
 
     const auto& alpha_value{alpha.value_or(alpha_)};
     const auto beta_value{EffectiveBeta(c, beta)};
@@ -60,7 +60,7 @@ class BlasGemm : public Gemm {
           y.dtype(), fp32_precision(a, b, y));
     }
 
-    CheckStatus(
+    blas::detail::CheckStatus(
         Backend::BlasGemmStridedBatchedEx(
             handle, op_a, op_b, swap_a_and_b_ ? n_ : m_,
             swap_a_and_b_ ? m_ : n_, k_, alpha_ptr,
@@ -114,28 +114,12 @@ class BlasGemm : public Gemm {
   bool swaps_a_and_b() const { return swap_a_and_b_; }
 
   virtual typename Backend::BlasHandle GetHandle() const {
-    thread_local typename Backend::BlasHandle handle = []() {
-      typename Backend::BlasHandle h{};
-      const auto status = Backend::BlasCreate(&h);
-      if (status != 0 || h == nullptr) {
-        if (h != nullptr) Backend::BlasDestroy(h);
-        throw std::runtime_error("creating GEMM BLAS handle failed: " +
-                                 std::to_string(static_cast<int>(status)));
-      }
-      return h;
-    }();
+    thread_local auto handle =
+        blas::detail::CreateHandle<Backend>("creating GEMM BLAS handle");
     return handle;
   }
 
  private:
-  template <typename Status>
-  static void CheckStatus(Status status, const char* operation) {
-    if (status != 0) {
-      throw std::runtime_error(std::string(operation) + " failed: " +
-                               std::to_string(static_cast<int>(status)));
-    }
-  }
-
   bool a_is_col_major_{false};
 
   bool b_is_col_major_{false};

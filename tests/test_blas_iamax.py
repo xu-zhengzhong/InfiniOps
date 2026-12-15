@@ -15,7 +15,7 @@ from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasIamax"):
-    pytest.skip("BlasIamax is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasIamax` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx", UNARY_CASES)
@@ -59,6 +59,7 @@ def test_blas_iamax_cross_tile_tie(pair, device, implementation_index):
 
 def test_blas_iamax_requires_int32_scalar(device, implementation_index):
     x = torch.ones(3, device=device)
+
     for out in (x.new_empty(()), torch.empty(1, dtype=torch.int32, device=device)):
         with pytest.raises(ValueError):
             infini.ops.blas_iamax(

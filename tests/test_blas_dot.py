@@ -13,7 +13,7 @@ from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasDot"):
-    pytest.skip("BlasDot is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasDot` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx, incy", VECTOR_CASES)
@@ -28,14 +28,17 @@ def test_blas_dot(n, incx, incy, device, implementation_index):
     y.check(y.initial, exact=True)
 
 
-def _check_extreme_dot(x, expected, device, implementation_index):
+def _check_extreme_dot(x, expected, device, implementation_index, *, rounded):
     x = x.to(device)
     y = torch.ones_like(x)
 
     if is_metax(device, infini.ops.BlasDot):
-        expected = mcblas_reduction("mcblasSdot", x, y)
+        # Only the documented FP32 reduction order may change the exact sum.
+        reference = mcblas_reduction("mcblasSdot", x, y)
+        assert reference in (expected, rounded)
+        expected = reference
 
-    check_reduction(infini.ops.blas_dot, (x, y), expected, implementation_index)
+    check_reduction(infini.ops.blas_dot, (x, y), expected, implementation_index, atol=0)
 
 
 @pytest.mark.parametrize("n", [3, 4097])
@@ -44,7 +47,7 @@ def test_blas_dot_cancellation(n, device, implementation_index):
     # A later partial must contribute both its rounded sum and correction.
     x[n // 4 : n // 4 + 2] = torch.tensor([1e8, 1.0])
     x[-1] = -1e8
-    _check_extreme_dot(x, 1.0, device, implementation_index)
+    _check_extreme_dot(x, 1.0, device, implementation_index, rounded=0.0)
 
 
 def test_blas_dot_partial_overflow(device, implementation_index):
@@ -52,7 +55,7 @@ def test_blas_dot_partial_overflow(device, implementation_index):
     x = torch.zeros(1024)
     x[0] = -limit
     x[256:258] = limit
-    _check_extreme_dot(x, limit, device, implementation_index)
+    _check_extreme_dot(x, limit, device, implementation_index, rounded=float("inf"))
 
 
 def test_blas_dot_shared_inputs(device, implementation_index):

@@ -10,7 +10,7 @@ constexpr std::size_t kDepth = 32;
 template <bool Prefetch>
 __mlu_global__ void SgemmKernel(const float* a, const float* b, float* c,
                                 SgemmParams p) {
-  // Two 32-by-64 panels of B occupy 16 KiB in the pipelined path.
+  // Two 32-by-64 panels of `b` occupy 16 KiB in the pipelined path.
   __nram__ float left[kSgemmRows][kDepth];
   __nram__ float panel[Prefetch ? 2 * kDepth : 1][kSgemmCols];
   __nram__ float sums[kSgemmRows][kSgemmCols], temp[kSgemmCols];
@@ -24,7 +24,7 @@ __mlu_global__ void SgemmKernel(const float* a, const float* b, float* c,
     const auto cols = p.n - col < kSgemmCols ? p.n - col : kSgemmCols;
     __bang_write_value(&sums[0][0], kSgemmRows * kSgemmCols, 0.0f);
 
-    // One task owns the entire K reduction for this output tile.
+    // One task owns the entire `p.k` reduction for this output tile.
     if constexpr (Prefetch) {
       __memcpy_async(panel, b + col, cols * sizeof(float), GDRAM2NRAM,
                      kSgemmCols * sizeof(float), p.b_row * sizeof(float),

@@ -7,9 +7,10 @@ namespace infini::ops::cambricon::blas {
 
 struct ScaledSquares {
   float scale = 0.0f;
+
   CompensatedSum squares;
 
-  // Maintain scale^2 * squares without ever squaring an unscaled input.
+  // Maintain `scale^2 * squares` without ever squaring an unscaled input.
   __mlu_device__ void Rescale(float next) {
     const float ratio = scale / next;
     squares.sum *= ratio * ratio;
@@ -36,6 +37,7 @@ struct ScaledSquares {
 
 struct NormRange {
   const float* x;
+
   std::size_t incx;
 
   __mlu_device__ ScaledSquares operator()(std::size_t begin,

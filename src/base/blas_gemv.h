@@ -5,14 +5,14 @@
 
 namespace infini::ops::blas {
 
-// Compute y = alpha * op(a) * x + beta * y for a single FP32 matrix.
+// Compute `y = alpha * op(a) * x + beta * y` for a single FP32 matrix.
 class Gemv : public Operator<Gemv> {
  public:
-  Gemv(const Tensor a, const Tensor x, float alpha, float beta, bool trans,
+  Gemv(const Tensor a, const Tensor x, bool trans, float alpha, float beta,
        Tensor y) {}
 
-  virtual void operator()(const Tensor a, const Tensor x, float alpha,
-                          float beta, bool trans, Tensor y) const = 0;
+  virtual void operator()(const Tensor a, const Tensor x, bool trans,
+                          float alpha, float beta, Tensor y) const = 0;
 };
 
 }  // namespace infini::ops::blas

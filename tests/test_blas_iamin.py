@@ -14,7 +14,7 @@ from tests.blas_utils import (
 
 
 if not hasattr(infini.ops, "BlasIamin"):
-    pytest.skip("BlasIamin is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasIamin` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx", UNARY_CASES)

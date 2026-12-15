@@ -6,13 +6,26 @@
 #include <functional>
 #include <utility>
 
+#include "common/op_utils/blas_status.h"
 #include "data_type.h"
 #include "device.h"
+#include "operator.h"
 #include "tensor.h"
 
 namespace infini::ops::blas::detail {
 
-// Retain only geometry. TensorView equality ignores the storage address.
+// Validate even when an empty input or a scalar will skip the submission.
+template <typename Backend>
+void ValidateCall(const Device& device, bool valid) {
+  ::infini::ops::detail::RequireSupported(
+      valid, "invalid or changed BLAS tensor layout or overlap");
+  int current = -1;
+  CheckStatus(Backend::GetDevice(&current), "querying the current BLAS device");
+  ::infini::ops::detail::RequireSupported(
+      device.index() == current, "BLAS tensor is not on the current device");
+}
+
+// Retain only geometry. `TensorView` equality ignores the storage address.
 class Layout {
  public:
   explicit Layout(Tensor tensor) : view_{std::move(tensor)} {
@@ -31,6 +44,7 @@ class Layout {
 // before using it for alias checks, including on cache hits.
 struct Span {
   uintptr_t begin;
+
   uintptr_t end;
 };
 

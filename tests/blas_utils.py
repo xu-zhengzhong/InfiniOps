@@ -8,7 +8,7 @@ import torch
 from tests.utils import cuda_family_platform, get_stream
 
 
-# Length and increments for x and y, including both sides of the 1024-value tile.
+# Exercise both sides of the 1024-element tile with different increments.
 VECTOR_CASES = (
     (0, 1, 1),
     (1, 2, 3),
@@ -34,13 +34,16 @@ def is_metax(device, op):
 def prepare_cpp_test(device, op, monkeypatch):
     if device == "mlu":
         return "kCambricon"
+
     if is_metax(device, op):
-        # MACA PyTorch can override CXX with a wrapper that adds unused
-        # device flags to host-only C++ builds, which fails under -Werror.
+        # MACA PyTorch can override `CXX` with a wrapper that adds unused
+        # device flags to host-only C++ builds, which fails under `-Werror`.
         if os.environ.get("CXX", "").endswith("/cu-bridge/bin/gnu"):
             if mxcc := shutil.which("mxcc"):
                 monkeypatch.setenv("CXX", mxcc)
+
         return "kMetax"
+
     pytest.skip("requires Cambricon or MetaX")
 
 
@@ -49,8 +52,9 @@ class Vector:
 
     def __init__(self, n, increment, device, *, special_bits=False):
         self.initial = torch.rand(n, dtype=torch.float32) * 2 - 1
+
         if special_bits:
-            # Negative zero, a subnormal, infinities and a NaN with payload.
+            # Include negative zero, a subnormal, infinities and a NaN with payload.
             bits = torch.tensor(
                 [-(1 << 31), 1, 0x7F800000, -0x00800000, 0x7FC01234], dtype=torch.int32
             )
@@ -69,10 +73,41 @@ class Vector:
         assert torch.all(storage[padding] == -12345.0)
 
         actual = storage[self._elements]
+
         if exact:
             assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
         else:
             torch.testing.assert_close(actual.double(), expected, rtol=1e-5, atol=1e-5)
+
+
+def check_wrong_device(op, function, args, implementation_index):
+    """Reject wrong-device submissions on cached, prepared and cold calls."""
+    out = args[-1]
+    device = out.device.type
+    accelerator = getattr(torch, device)
+
+    if accelerator.device_count() < 2:
+        pytest.skip("requires two devices to change the current device")
+
+    prepared = op(*args)
+    function(
+        *args, stream=get_stream(device), implementation_index=implementation_index
+    )
+    before = out.cpu()
+
+    with accelerator.device(1 if out.device.index == 0 else 0):
+        with pytest.raises(ValueError, match="current device"):
+            function(*args, implementation_index=implementation_index)
+
+        with pytest.raises(ValueError, match="current device"):
+            prepared(*args)
+
+        op.clear_cache()
+
+        with pytest.raises(ValueError, match="current device"):
+            function(*args, implementation_index=implementation_index)
+
+    assert torch.equal(out.cpu(), before)
 
 
 def check_reduction(op, inputs, expected, implementation_index, *, atol=1e-4):
@@ -88,6 +123,9 @@ def check_reduction(op, inputs, expected, implementation_index, *, atol=1e-4):
         assert before == after == -1234
 
         if dtype == torch.int32:
+            # The one-based index must be valid even when NaN handling varies.
+            n = inputs[0].numel()
+            assert 1 <= actual <= n if n else actual == 0
             assert actual == expected
         else:
             assert actual == pytest.approx(expected, rel=1e-4, abs=atol, nan_ok=True)
@@ -114,10 +152,11 @@ def _mcblas_call(name, *args, device_pointers=False):
         status = getattr(lib, symbol)(*params)
 
         if status:
-            raise RuntimeError(f"{symbol} failed with status {status}")
+            raise RuntimeError(f"`{symbol}` failed with status {status}.")
 
     handle = ctypes.c_void_p()
     checked("mcblasCreate", ctypes.byref(handle))
+
     try:
         checked("mcblasSetStream", handle, ctypes.c_void_p(get_stream("cuda")))
         checked("mcblasSetPointerMode", handle, int(device_pointers))
@@ -136,7 +175,7 @@ def mcblas_reduction(name, x, y=None):
 
 
 def mcblas_gemv(a, x):
-    """Compute A @ x for the cancellation test using column-major mcBLAS."""
+    """Compute `a @ x` for the cancellation test using column-major mcBLAS."""
     y = x.new_full((a.size(0),), float("nan"))
     trans = a.stride(0) != 1
     matrix = a.T if trans else a

@@ -9,7 +9,7 @@ from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasRotm"):
-    pytest.skip("BlasRotm is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasRotm` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx, incy", UPDATE_CASES)
@@ -27,9 +27,9 @@ def test_blas_rotm(n, incx, incy, param, matrix, device, implementation_index):
     y = Vector(n, incy, device)
     coefficients = torch.tensor(param, dtype=torch.float32, device=device)
     infini.ops.blas_rotm(
+        coefficients,
         x.tensor,
         y.tensor,
-        coefficients,
         stream=get_stream(device),
         implementation_index=implementation_index,
     )
@@ -46,14 +46,20 @@ def test_blas_rotm_rejects_invalid_param(device, implementation_index):
     x = torch.ones(10, device=device)
     y = torch.zeros_like(x)
     param = torch.ones(10, device=device)
+    prepared = infini.ops.BlasRotm(param[:5], x, y)
+
     for invalid in (param[:4], param[::2], param[:5].half(), x[:5], y[:5]):
         with pytest.raises(ValueError):
             infini.ops.blas_rotm(
+                invalid,
                 x,
                 y,
-                invalid,
                 stream=get_stream(device),
                 implementation_index=implementation_index,
             )
+
+        with pytest.raises(ValueError):
+            prepared(invalid, x, y)
+
     assert torch.equal(x.cpu(), torch.ones(10))
     assert torch.equal(y.cpu(), torch.zeros(10))

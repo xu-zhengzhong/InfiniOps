@@ -15,7 +15,7 @@ __mlu_device__ inline void Rotate(float* x, float* y, std::size_t n,
     const auto count = n - i < block ? n - i : block;
     ReadUpdate(left, x + i * incx, incx, count);
     ReadUpdate(right, y + i * incy, incy, count);
-    // Both rows of the transform use the original x and y.
+    // Both rows of the transform use the original `x` and `y`.
     __bang_mul_scalar(first, left, h11, count);
     __bang_mul_scalar(temp, right, h12, count);
     __bang_add(first, first, temp, count);

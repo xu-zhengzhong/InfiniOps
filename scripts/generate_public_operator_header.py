@@ -19,7 +19,29 @@ _CALL_SIGNATURE_RE = re.compile(
 # Provider implementations are visible only while building InfiniOps. Their
 # lookup and construction bodies must not be optimized in a downstream TU,
 # even when that TU sees an `extern template` declaration.
+_SCALAR_TEMPLATE = (
+    r"(?P<indent>^[ \t]*)template\s*<typename\.\.\.\s+Args,\s*typename\s+Scalar,"
+    r"\s*detail::EnableScalar<Scalar>\s*=\s*0>\s*\n(?P=indent)"
+)
 _PROVIDER_SIGNATURES = (
+    (
+        "Operator::CanMake(Scalar)",
+        re.compile(
+            _SCALAR_TEMPLATE
+            + r"static\s+bool\s+CanMake\s*\(\s*const\s+Config\s*&\s*config\s*,\s*"
+            r"const\s+Scalar\s+scalar\s*,\s*const\s+Args\s*&\s*\.\.\.\s*args\s*\)\s*",
+            re.MULTILINE,
+        ),
+    ),
+    (
+        "Operator::Make(Scalar)",
+        re.compile(
+            _SCALAR_TEMPLATE + r"static\s+std::unique_ptr<Operator>\s+Make\s*\(\s*"
+            r"const\s+Config\s*&\s*config\s*,\s*const\s+Scalar\s+scalar\s*,\s*"
+            r"Args\s*&&\s*\.\.\.\s*args\s*\)\s*",
+            re.MULTILINE,
+        ),
+    ),
     (
         "Operator::CanMake(vector<Tensor>)",
         re.compile(
@@ -240,6 +262,10 @@ def generate_public_operator_header(source: Path, output: Path) -> None:
         if name.startswith("Operator::Make(") or name.startswith("Operator::CanMake("):
             method = "CanMake" if "CanMake" in name else "Make"
             first = "tensors" if "vector<Tensor>" in name else "tensor"
+
+            if "(Scalar)" in name:
+                first = "scalar"
+
             replacement = (
                 " {\n    return detail::OperatorFactory<Key>::"
                 f"{method}(config, {first}, args...);\n  }}"

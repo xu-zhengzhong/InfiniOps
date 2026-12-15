@@ -1,82 +1,51 @@
-# InfiniOps FP32 BLAS 实现评审
+# FP32 BLAS 接口迁移与验证
 
-`feat/blas` 为 Cambricon 和 MetaX 各提供 **14 个稠密 FP32 BLAS 算子**。相对 `master` 共变更 75 个文件，新增 71 个，修改 4 个。原有 `copy`、`gemm` 的接口和实现保持不变，调用方无需迁移。
+[接口设计](blas-design.md)列出了全部 14 项运算、布局限制和数值约定。本页说明如何从早期的 BLAS 接口迁移，以及如何检查安装包中的实现。
 
-## 1. 新增能力与接口边界
+## 迁移调用
 
-| 类别 | 算子 | 写入目标 |
+如果使用过开发分支中的旧接口，请更新以下五个调用。Python 函数、类构造、实例调用，以及 C++ 的 `CanMake`、`Make`、`Call` 和实例调用都使用相同的业务参数顺序。原有 `Copy` 和 `Gemm` 的调用方式保持不变。
+
+| 旧的 Python 调用 | 当前 Python 调用 | 当前 C++ 调用 |
 | --- | --- | --- |
-| 向量更新与旋转 | AXPY、SCAL、COPY、SWAP、ROT、ROTM | 原地更新一个或两个向量 |
-| 向量归约 | DOT、ASUM、NRM2、IAMAX、IAMIN | 零维设备张量，非空输入的索引从 1 开始，类型为 INT32 |
-| 矩阵与向量运算 | GEMV、GER | 分别更新向量 y 和矩阵 A |
-| 矩阵乘法 | SGEMM | 将乘积与原 C 的加权和写回 C |
+| `blas_scal(x, alpha)` | `blas_scal(alpha, x)` | `blas::Scal::Call(alpha, x)` |
+| `blas_rot(x, y, c, s)` | `blas_rot(c, s, x, y)` | `blas::Rot::Call(c, s, x, y)` |
+| `blas_rotm(x, y, param)` | `blas_rotm(param, x, y)` | `blas::Rotm::Call(param, x, y)` |
+| `blas_gemv(a, x, alpha, beta, trans, y)` | `blas_gemv(a, x, trans, alpha, beta, y)` | `blas::Gemv::Call(a, x, trans, alpha, beta, y)` |
+| `blas_sgemm(a, b, alpha, beta, ta, tb, c)` | `blas_sgemm(a, b, ta, tb, alpha, beta, c)` | `blas::Sgemm::Call(a, b, ta, tb, alpha, beta, c)` |
 
-[BLAS 接口](blas-design.md)要求输入和输出位于同一设备，向量步长为正。矩阵支持行主序、列主序及填充。
+GEMV 和 SGEMM 的转置标志先于系数。表中的 `ta`、`tb` 分别代表 `trans_a`、`trans_b`。旧的 C++ 调用可能因布尔值和浮点数之间的隐式转换而继续编译，请核对实参顺序。
 
-## 2. 一次 AXPY 调用如何到达后端
+**特别检查 ROTM 的位置参数。** 三个参数都是张量。当向量长度恰好为 5 时，旧顺序也可能通过形状检查，导致系数被覆盖。Python 函数可以写成 `blas_rotm(param=coefficients, x=x, y=y, stream=stream)`。C++ 调用方应使用同一次构建安装的头文件和动态库，并重新编译。
 
-设 `x = [1, 2]`、`y = [3, 4]`，`stream` 为当前流。AXPY 将 `αx + y` 写回 `y`，返回 `None`。
+## 验证安装包
 
-```python
-infini.ops.blas_axpy(x, 2.0, y, stream=stream)
-assert y.cpu().tolist() == [5.0, 8.0]
+按[构建与测试说明](blas-design.md#6-构建与验证)选择目标设备，显式选入全部 BLAS 算子及 `copy`、`gemm`。另外使用仓库的[标准 smoke 构建](../CONTRIBUTING.md#development-guide)验证已有接口。默认 smoke 构建未选入 BLAS，不能单独证明 BLAS 测试已经运行。
+
+| 场景 | 验收条件 |
+| --- | --- |
+| 公共头与绑定 | 安装后编译并运行 [Scal](../tests/test_blas_scal.py) 和 [Rot](../tests/test_blas_rot.py) 用例。默认配置和指定实现都应从首个张量确定设备。 |
+| 读写保护 | [Copy](../tests/test_blas_copy.py) 和 [Axpy](../tests/test_blas_axpy.py) 对 `is_neg()` 视图在写入前报错。缓存命中或复用实例时，新出现的地址重叠也要被拒绝。 |
+| 当前设备 | 在双卡进程中分别以 0、1 为初始设备。将当前设备切换至另一张卡后，普通调用、空向量和零系数调用都应失败且输出不变。 |
+| 后端调用 | 在 Debug 和 Release 下核对设备查询、句柄创建、设置流和提交失败的诊断。检查失败后不得继续提交计算。 |
+| 数值边界 | 对照独立参考计算。涉及库版本差异时，记录设备、SDK 版本、输入与实际结果，见 [MetaX 数值说明](blas-design.md#53-数值差异)。 |
+
+## 检查 MetaX 实现裁剪
+
+在单独的构建目录使用以下 `ops.json`。按[构建说明](build.md)将 `INFINI_OPS_OPS` 指向该文件，分别设置环境变量 `INFINI_OPS_DISPATCH_BATCH_SIZE=1` 和 `INFINI_OPS_DISPATCH_BATCH_SIZE=8` 后重新生成并构建。交换两项次序后应得到相同结果。
+
+```json
+{
+  "blas_axpy": {"implementations": [0]},
+  "blas_copy": {"public_api_only": true}
+}
 ```
 
-| 环节 | 源码入口 | 调用过程 |
-| --- | --- | --- |
-| 接口定义 | [blas_axpy.h](../src/base/blas_axpy.h) | `infini::ops::blas::Axpy` 声明参数 x、α 和可写向量 y。 |
-| 生成绑定 | [绑定生成器](../scripts/generate_wrappers.py) | 生成 Python 函数 `blas_axpy` 和类 `BlasAxpy`。函数经 `CallBlasAxpy` 进入 C++ 分发。 |
-| 分发与缓存 | [operator.h](../src/operator.h) | 查询线程内缓存，未命中时按设备创建实例。 |
-| 参数校验 | [op_utils/blas.h](../src/common/op_utils/blas.h) | 校验设备、长度和步长，拒绝读写地址区间重叠。 |
-| Cambricon | [kernel.h](../src/native/cambricon/ops/blas/axpy/kernel.h)、[kernel.mlu](../src/native/cambricon/ops/blas/axpy/kernel.mlu) | 在指定的 CNRT 队列上启动内核，分块读取 x 和 y，先乘再加，写回 y。 |
-| MetaX | [vector.h](../src/native/cuda/ops/blas/vector.h)、[mcblas.h](../src/native/cuda/metax/ops/blas/mcblas.h) | 从张量取得长度和步长，[绑定当前流](../src/native/cuda/ops/blas/common.h)，以主机指针传入 α，调用 `mcblasSaxpy`。 |
+```python
+import infini.ops as ops
 
-**缓存命中后为何还要检查地址？** 在 [AXPY 测试](../tests/test_blas_axpy.py)中，输入固定为 `s[:8]`，先写入 `s[16:24]`，再将输出换成 `s[1:9]`。两次输出的形状和步长相同，后者却与输入共享 7 个元素。后端在写入前拒绝第二次调用，Python 收到 `ValueError`，缓冲区保持不变。
+assert ops.BlasAxpy.active_implementation_indices("metax") == [0]
+assert ops.BlasCopy.active_implementation_indices("metax") == []
+```
 
-## 3. 对原有项目的影响
-
-### 3.1 哪些文件发生了变化
-
-| 范围 | 新增 | 修改 | 主要内容 |
-| --- | ---: | ---: | --- |
-| 算子接口 | 14 | 0 | [src/base](../src/base/) 下每个算子一个 `blas_*.h` |
-| 公共校验 | 1 | 0 | [blas.h](../src/common/op_utils/blas.h) 提供布局、步长和地址区间检查 |
-| Cambricon | 37 | 0 | [14 组内核](../src/native/cambricon/ops/blas/)及分块、归约等公共代码 |
-| CUDA 兼容层与 MetaX | 4 | 0 | [向量、矩阵和句柄管理](../src/native/cuda/ops/blas/)共 3 个文件，另有 [mcblas.h](../src/native/cuda/metax/ops/blas/mcblas.h) 注册 MetaX 实现 |
-| 测试 | 15 | 2 | 14 个独立测试脚本和 1 个共享模块 [blas_utils.py](../tests/blas_utils.py) |
-| 生成脚本 | 0 | 2 | 识别 `blas` 命名空间前缀 |
-| **合计** | **71** | **4** | |
-
-**4 个已有文件的改动**不涉及核心分发器、缓存、构建脚本或公共测试框架。
-
-- [generate_wrappers.py](../scripts/generate_wrappers.py) 和 [generate_torch_ops.py](../scripts/generate_torch_ops.py) 各改一行，在命名空间前缀表中加入 `blas`。`blas_copy` 对应 `blas::Copy`，`copy` 仍对应 `Copy`。
-- [test_generate_torch_ops.py](../tests/test_generate_torch_ops.py) 检查 C++ 类型名。[test_generate_wrappers.py](../tests/test_generate_wrappers.py) 验证 `BlasCopy` 与 `Copy` 的 Python 绑定、C 描述符及 C++ 分发相互独立，并检查 MetaX 归约算子注册。
-
-### 3.2 现有调用是否受影响
-
-**复制与广播。** 原有 [copy](../src/base/copy.h) 可将 `(1, 64)` 的输入[广播到 `(15, 64)`](../tests/test_copy.py)。新增 [blas_copy](../src/base/blas_copy.h) 只复制等长的一维 FP32 向量，源和目标的步长可以不同。例如，[将 1 个元素复制到长度为 8 的向量](../tests/test_blas_copy.py)时，`blas_copy` 会报错，目标保持不变。
-
-**矩阵乘法与累加。** 原有 [Gemm](../src/base/gemm.h) 写入独立输出 `y`，目前不支持输入 C，有效 β 固定为 0。新增 [blas_sgemm](../src/base/blas_sgemm.h) 执行 `C ← α·op(A)·op(B) + β·C`。设 A、B、C 是值分别为 2、3、4 的 1×1 矩阵。取 α = β = 1，C 更新为 `2 × 3 + 4 = 10`。改用 β = 0 后，[即使原 C 为 NaN](../tests/test_blas_sgemm.py)，结果仍为 6。
-
-### 3.3 构建与依赖
-
-沿用 `WITH_CAMBRICON` 和 `WITH_METAX`，MetaX 复用[已有的 mcBLAS 依赖](../CMakeLists.txt)。只有这两个后端注册了 BLAS 实现，没有 CPU 或 ATen 回退。
-
-[默认 smoke 构建](../src/CMakeLists.txt)不选入 BLAS 绑定。若启用 Cambricon 且找到 `cncc`，CMake 仍会递归收集并编译新增的 14 个 `.mlu` 文件。
-
-## 4. 维护者需要关注的取舍
-
-- **原地写入。** 重叠检查包含步长间隙，可能拒绝同一缓冲区的奇偶交错视图。两端目前每个算子各有一个实现。若将来引入多实现调优，试跑前须保护原始数据，避免重复累加。
-- **后端差异。** MetaX 按线程和设备复用 BLAS 句柄，每次调用重设流和指针模式，不影响原有 Gemm 的句柄。索引归约遇到 NaN 时，Cambricon 取首个 NaN 的位置，MetaX 遵循所用 mcBLAS 版本的行为。
-- **异常处理。** 两端用 C++ 异常报告部分非法输入和运行时错误，与[贡献规范](../CONTRIBUTING.md)中禁用异常的要求冲突。调整错误处理时，需在 Release 构建中保留地址和重叠检查。
-
-## 5. 验证结果与待确认事项
-
-| 验证项 | 结果与覆盖范围 |
-| --- | --- |
-| Cambricon BLAS | 14 个内核均编译通过。368 项测试通过，跳过 2 项 MetaX 专属用例。 |
-| 生成器 | 两个生成器测试模块共 73 项通过。 |
-| Cambricon 原有 Copy、Gemm | 292 项通过。Gemm 跳过 1,251 项，其中转置 1,125 项、BF16 125 项、需要加速器 ATen 实现 1 项。 |
-| MetaX BLAS | 此前在 C550、MACA 3.2.1 上有 370 项通过记录，当前版本尚未真机复验。 |
-
-**合入前优先补齐 MetaX 回归。** 用 [`INFINI_OPS_OPS`](build.md) 选入 14 个 BLAS 算子及 `copy`、`gemm`，逐模块核对跳过原因。部分极端值用例[以同版本 mcBLAS 为参考](../tests/blas_utils.py)，只能验证与该库的一致性。
+对同一设备上互不重叠的等长 FP32 向量，在 C++ 中使用 `Config::Automatic()` 查询。预期 `blas::Axpy::CanMake(config, x, 2.0f, y)` 为真，`blas::Copy::CanMake(config, x, y)` 为假。仅生成公共接口的算子必须可以链接，执行时应在写入前被分发器拒绝。

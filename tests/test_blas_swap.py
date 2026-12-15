@@ -7,7 +7,7 @@ from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasSwap"):
-    pytest.skip("BlasSwap is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasSwap` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx, incy", UPDATE_CASES)
@@ -27,6 +27,7 @@ def test_blas_swap(n, incx, incy, device, implementation_index):
 def test_blas_swap_rejects_overlapping_writes(device, implementation_index):
     storage = torch.arange(33, device=device, dtype=torch.float32)
     before = storage.cpu().clone()
+
     with pytest.raises(ValueError):
         infini.ops.blas_swap(
             storage[:-1],
@@ -34,4 +35,5 @@ def test_blas_swap_rejects_overlapping_writes(device, implementation_index):
             stream=get_stream(device),
             implementation_index=implementation_index,
         )
+
     assert torch.equal(storage.cpu(), before)

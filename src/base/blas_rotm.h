@@ -5,12 +5,12 @@
 
 namespace infini::ops::blas {
 
-// Modified plane rotation with device param = [flag, h11, h21, h12, h22].
+// Apply a modified rotation with device `param = [flag, h11, h21, h12, h22]`.
 class Rotm : public Operator<Rotm> {
  public:
-  Rotm(Tensor x, Tensor y, const Tensor param) {}
+  Rotm(const Tensor param, Tensor x, Tensor y) {}
 
-  virtual void operator()(Tensor x, Tensor y, const Tensor param) const = 0;
+  virtual void operator()(const Tensor param, Tensor x, Tensor y) const = 0;
 };
 
 }  // namespace infini::ops::blas

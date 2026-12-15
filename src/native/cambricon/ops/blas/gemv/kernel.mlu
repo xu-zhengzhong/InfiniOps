@@ -11,7 +11,7 @@ __mlu_global__ void GemvKernel(const float* a, const float* x, float* y,
                                std::size_t n, std::size_t row_stride,
                                std::size_t col_stride, std::size_t incx,
                                std::size_t incy) {
-  // A single x tile can be reused for every row assigned to this task.
+  // A single `x` tile can be reused for every row assigned to this task.
   __nram__ float vector[kVectorBlock], values[kVectorBlock];
   if constexpr (ReuseX) LoadStrided(vector, x, incx, n);
   for (std::size_t row = taskId; row < m; row += taskDim) {

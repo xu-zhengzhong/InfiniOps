@@ -3,10 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <stdexcept>
 
 #include "common/op_utils/blas.h"
-#include "native/cambricon/common.h"
 #include "native/cambricon/ops/blas/common/launch.h"
 #include "native/cambricon/runtime_.h"
 #include "tensor.h"
@@ -33,9 +31,14 @@ inline bool ValidMatrix(const Tensor& a) {
 inline uint32_t TaskCount(const Device& device, std::size_t jobs) {
   if (!jobs) return 0;
   int cores = 0, clusters = 0;
-  cnrt_utils::GetLaunchConfig(device, &cores, &clusters);
-  if (cores <= 0 || clusters <= 0)
-    throw std::runtime_error("Cambricon BLAS: unable to query core count");
+  contract::CheckStatus(
+      cnrtDeviceGetAttribute(&cores, cnrtAttrMcorePerCluster, device.index()),
+      "querying Cambricon cores per cluster");
+  contract::CheckStatus(
+      cnrtDeviceGetAttribute(&clusters, cnrtAttrClusterCount, device.index()),
+      "querying Cambricon clusters");
+  ::infini::ops::detail::RequireSupported(cores > 0 && clusters > 0,
+                                          "invalid Cambricon core count");
   return std::min<std::size_t>(jobs,
                                static_cast<std::size_t>(cores) * clusters);
 }
@@ -48,20 +51,15 @@ inline uint32_t VectorTasks(const Tensor& x) {
   return TaskCount(x.device(), VectorBlocks(x.size(0)));
 }
 
-inline cnrtQueue_t Queue(const Device& device, void* stream) {
-  using Mlu = Runtime<Device::Type::kCambricon>;
-  int current = -1;
-  if (Mlu::GetDevice(&current) != Mlu::kSuccess)
-    throw std::runtime_error("Cambricon BLAS: cannot query current device");
-  if (device.index() != current)
-    throw std::invalid_argument(
-        "Cambricon BLAS: tensor is not on the current device");
+inline cnrtQueue_t CheckedQueue(const Device& device, void* stream,
+                                bool valid) {
+  contract::ValidateCall<Runtime<Device::Type::kCambricon>>(device, valid);
   return static_cast<cnrtQueue_t>(stream);
 }
 
 inline void CheckLaunch() {
-  const auto status = cnrtGetLastError();
-  if (status != cnrtSuccess) throw std::runtime_error(cnrtGetErrorStr(status));
+  contract::CheckStatus(cnrtGetLastError(),
+                        "launching a Cambricon BLAS kernel");
 }
 
 }  // namespace infini::ops::cambricon::blas

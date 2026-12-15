@@ -10,8 +10,7 @@ template <>
 class Operator<blas::Swap, Device::Type::kCambricon> : public blas::Swap {
  public:
   static bool supports(const Tensor& x, const Tensor& y) {
-    using namespace cambricon::blas;
-    return VectorPair(x, y);
+    return cambricon::blas::VectorPair(x, y);
   }
 
   Operator(Tensor x, Tensor y)
@@ -21,20 +20,20 @@ class Operator<blas::Swap, Device::Type::kCambricon> : public blas::Swap {
         tasks_{cambricon::blas::VectorTasks(x)} {}
 
   void operator()(Tensor x, Tensor y) const override {
-    if (!supports(x, y) || !x_.Matches(x) || !y_.Matches(y)) {
-      throw std::invalid_argument(
-          "blas::Swap: invalid or changed tensor layout or overlap");
-    }
+    const auto queue = cambricon::blas::CheckedQueue(
+        x.device(), stream_, supports(x, y) && x_.Matches(x) && y_.Matches(y));
     if (!x.size(0)) return;
-    cambricon::blas::LaunchSwap(cambricon::blas::Queue(x.device(), stream_),
-                                tasks_, static_cast<float*>(x.data()),
+    cambricon::blas::LaunchSwap(queue, tasks_, static_cast<float*>(x.data()),
                                 static_cast<float*>(y.data()), x.size(0),
                                 x.stride(0), y.stride(0));
     cambricon::blas::CheckLaunch();
   }
 
  private:
-  cambricon::blas::Layout x_, y_;
+  cambricon::blas::Layout x_;
+
+  cambricon::blas::Layout y_;
+
   uint32_t tasks_;
 };
 

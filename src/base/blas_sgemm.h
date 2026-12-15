@@ -5,14 +5,14 @@
 
 namespace infini::ops::blas {
 
-// Compute C = alpha * op(A) * op(B) + beta * C for FP32 matrices.
+// Compute `c = alpha * op(a) * op(b) + beta * c` for FP32 matrices.
 class Sgemm : public Operator<Sgemm> {
  public:
-  Sgemm(const Tensor a, const Tensor b, float alpha, float beta, bool trans_a,
-        bool trans_b, Tensor c) {}
+  Sgemm(const Tensor a, const Tensor b, bool trans_a, bool trans_b, float alpha,
+        float beta, Tensor c) {}
 
-  virtual void operator()(const Tensor a, const Tensor b, float alpha,
-                          float beta, bool trans_a, bool trans_b,
+  virtual void operator()(const Tensor a, const Tensor b, bool trans_a,
+                          bool trans_b, float alpha, float beta,
                           Tensor c) const = 0;
 };
 

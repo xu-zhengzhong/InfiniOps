@@ -5,7 +5,7 @@
 
 namespace infini::ops::blas {
 
-// Update the FP32 matrix a in place by adding alpha * x * transpose(y).
+// Update the FP32 matrix `a` in place by adding `alpha * x * transpose(y)`.
 class Ger : public Operator<Ger> {
  public:
   Ger(const Tensor x, const Tensor y, float alpha, Tensor a) {}

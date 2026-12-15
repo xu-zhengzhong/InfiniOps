@@ -5,7 +5,7 @@
 
 namespace infini::ops::blas {
 
-// y = alpha * x + y. A zero alpha leaves y unchanged.
+// Compute `y = alpha * x + y`. A zero `alpha` leaves `y` unchanged.
 class Axpy : public Operator<Axpy> {
  public:
   Axpy(const Tensor x, float alpha, Tensor y) {}

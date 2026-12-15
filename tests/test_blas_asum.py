@@ -7,7 +7,7 @@ from tests.utils import get_stream
 
 
 if not hasattr(infini.ops, "BlasAsum"):
-    pytest.skip("BlasAsum is unavailable in this build", allow_module_level=True)
+    pytest.skip("`BlasAsum` is unavailable in this build", allow_module_level=True)
 
 
 @pytest.mark.parametrize("n, incx", UNARY_CASES)
@@ -32,7 +32,9 @@ def test_blas_asum_rejects_invalid_out(device, implementation_index):
     out = torch.empty((), device=device, dtype=torch.float32)
     kwargs = dict(stream=get_stream(device), implementation_index=implementation_index)
     infini.ops.blas_asum(x.tensor, out, **kwargs)
+
     for invalid in (out.reshape(1), out.int(), x.tensor[-1]):
         with pytest.raises(ValueError):
             infini.ops.blas_asum(x.tensor, invalid, **kwargs)
+
     x.check(x.initial, exact=True)

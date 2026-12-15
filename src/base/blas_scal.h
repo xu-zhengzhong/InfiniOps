@@ -5,12 +5,12 @@
 
 namespace infini::ops::blas {
 
-// Scale the FP32 vector x in place.
+// Scale the FP32 vector `x` in place.
 class Scal : public Operator<Scal> {
  public:
-  Scal(Tensor x, float alpha) {}
+  Scal(float alpha, Tensor x) {}
 
-  virtual void operator()(Tensor x, float alpha) const = 0;
+  virtual void operator()(float alpha, Tensor x) const = 0;
 };
 
 }  // namespace infini::ops::blas

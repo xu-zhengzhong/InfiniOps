@@ -31,8 +31,8 @@ __mlu_device__ inline void Store(float* dst, const float* src, std::size_t inc,
   }
 }
 
-// The view contract guarantees float alignment. In a 2D copy each row is
-// one float, with a signed 32-bit source byte stride and 16-bit repeat count.
+// The view contract guarantees `float` alignment. In a 2D copy each row is
+// one `float`, with a signed 32-bit source byte stride and 16-bit repeat count.
 __mlu_device__ inline bool CanUseStridedCopy(std::size_t inc,
                                              std::size_t count) {
   return inc > 1 && inc <= INT32_MAX / sizeof(float) && count > 1 &&
