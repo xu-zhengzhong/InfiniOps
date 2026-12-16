@@ -1,5 +1,39 @@
 # 阶段 1 · InfiniRT 稀疏视图交接
 
+## 2026-12-16 复核与准入决定
+
+**阶段 1 尚有 Cambricon 旧 smoke 对照待验。** 需求方明确批准[阶段 2](stage-2-handoff.md)与该补验并行。潜在风险是 MLU 旧测试可能存在未暴露的回归。例外仅限阶段 2，到阶段 2 交接为止，不授权阶段 3。下方 12 月 15 日原记录包括当时的阻塞判断，均保留供追溯。以本节及[实施方案](implementation-plan.md)更新后的口径评估准入。
+
+### 冻结版本与证据来源
+
+- InfiniRT 固定主分支基线 `1960d2c69ccd6d6c8f18742d734d8333a2cdc422` → `073f3d3b49edc6d314222cb017247e55ed593ce9`，后者是 `xu-zhengzhong/InfiniRT` 的 `feat/sparse-tensor-view`。差异为稀疏视图、公共导出、构建、测试及文档，未改稠密视图和图销毁路径。依赖按需求方决定后续统一合入，不作为未决事项。未提供 PR 编号，继续使用该提交的同平台头库。
+- InfiniOps 固定主分支及阶段 1 代码均为 `a95428fa225de5862c51b382ffca1eb687b4bc68`。其子提交 `bf7cfdfdaab73ea1cdadb00c8d2308b8b8adc6f3` 仅加五份交接材料，随后 `6891fceb1a08a92075387ac63dbbb6b8e90e206b` 仅加 [Cambricon 第 1 轮记录](stage-1-cambricon.md)，分别对应 `xu-zhengzhong/InfiniOps` 的 `docs/sparse-tensor` 和 `docs/stage-1-cambricon`。已核实引用、父子关系及 `git diff --name-status`。两仓均无随轮修复提交。目标机清理环境、选择编译器和补齐 SDK 的步骤保留在平台记录中。
+- 比对原机导出树和 Git 对象，原 CPU、Debug、MetaX 运行时源码与候选仅有四份文档差异，两套 Ops 源码与基线一致。重新隔离导出两版，按下文构建步骤在同环境做完整对照，检查 CTest 两层日志、`ldd`、`cmp`，新构建的两套候选 Release 库与原候选库一致。MLU 只依据回填及对应源码复核，原始日志及独立 CNRT 程序留在该机，本机没有 MLU 或 CNRT，未独立复跑该端。
+
+### 回归与新增能力
+
+统计按通过 / 失败 / 跳过，复跑和分项不累加。旧回归按固定基线无新增失败判定，未执行项不计通过。两版分别设 `RT_REV` 为上面的基线、候选，均以固定 Ops 代码执行下文完整命令，各用新目录。保留两套 `smoke-<platform>.xml` 和终端摘要，按 JUnit 类名、含参数的用例名及状态逐项对照，另核对诊断、跳过原因和未选中数。
+
+| 范围 | 基线 → 候选及退出码 | 判定和证据 |
+| --- | --- | --- |
+| CPU Release、Debug 完整 CTest | 各 12 / 0 / 0 → 14 / 0 / 0，退出 0 | 保留全部旧项，新增视图及 CPU 分量通过。Debug 候选沿用原轮日志 |
+| CPU + MetaX 完整 CTest | 14 / 0 / 0 → 17 / 0 / 0，退出 0 | MXC550 新增 3 项通过，外层分量、内层安装视图和设备运行时均有执行标记 |
+| CPU 旧 smoke | 两版均 144 / 1 / 36，另 11,697 未选中，退出 1 | 181 条结果一致，回归无新增失败 |
+| CPU + MetaX 旧 smoke | 两版均 205 / 1 / 54，另 23,260 未选中，退出 1 | 260 条结果一致，含 61 个通过的 CUDA 参数，14 个显式 `cuda-0`，回归无新增失败 |
+| CPU + Cambricon Release 第 1 轮 | 两仓配置、构建、安装各退出 0。候选完整 CTest 16 / 1 / 0，退出 8 | MLU590-M9C，Neuware 4.1.2、CNRT 7.1.1。CPU 和 `cambricon:0` 均有分量通过标记，内层安装视图使用 CPU 数组，另有 `Installed runtime passed on cambricon:0.`。稠密布局与符号一致。原机缺 CNRT 的配置失败保留 |
+| Cambricon 图测试 | 父版和候选原测试均退出 139，独立 CNRT 诊断同样退出 139 | 唯一 CTest 失败，销毁栈含 `cnrtTaskTopoEntityDestroy`，两版测试与运行时相关文件相同。该项无新增失败，具体根因未定 |
+| Cambricon 旧 smoke | 候选退出 2，0 / 0 / 16，另 1 收集错误、22,845 未选中 | PyTorch 2.1.0 缺少 `torch.uint32`，导入 `tests/test_topk_softmax.py` 第 14 行中断，第 326 行也引用该类型。MLU 测试体执行 0，外部编译对照未触发。15 个既有 MLU 内核编译不能代替执行。按[下一轮清单](stage-1-cambricon.md#下一轮补验要求)补齐 |
+
+原机两端均以 G++ 做最终对照，唯一失败为 `ConfiglessSelection` 的安装头工厂不完整，两版诊断相同，四次单独语法检查均退出 1。更早的 cu-bridge 试跑 CPU 134 / 11 / 36、MetaX 195 / 11 / 54 及 CPU 缺宏的构建失败独立保留。主分支已有问题不要求本任务修复。稀疏视图不经过算子 slot 分派。
+
+### 阶段 0 遗留与处置
+
+复核[原始矩阵及限制](stage-0-handoff.md)的两轮完整日志，每轮 1,135 个不同用例，799 / 336 / 0，全部失败均为 SpMM（72 返回不支持、224 尾部保护区被写、40 数值错误）。分段审计合计 39 / 42 / 0，省略预处理对照 24 / 8 / 0。重新编译探针与原二进制一致，在同版本单张 MXC550 复跑 Gather、Scatter 各 3 / 0 / 0，SpVV DEVICE 4 / 0 / 0。五个 SpMM 最小复现均先报告 `pre_execute=intact` 再退出 1。以上都是 SDK 直调，不算阶段 2 验收。
+
+需求方决定将 SpMM 异常留至阶段 6 最终收尾，不阻塞整体框架。保持原数学和写入范围，风险组合不得直接认定受支持。SpVV HOST 配设备结果的原始对照 2 / 2 / 0，两种空输入退出 139，设备结果继续用 DEVICE。HOST 配主机结果、SDK 零长度空地址、非基线同步行为、并发共享 handle、大规模及其他 SDK/算法仍无验证结论。阶段 1 超大形状仅有元数据证据。
+
+## 2026-12-15 原始交接
+
 | 项目 | 实际记录 |
 | --- | --- |
 | 结论与日期 | **待补验，2026-12-15**。InfiniRT 的 CPU 和 CPU + MetaX 全部 CTest 通过。CPU + Cambricon 缺少 CNRT，配置失败。InfiniOps 两套既有 smoke 各有同一项外部 C++ 编译失败，在旧版运行时头上也能复现。 |

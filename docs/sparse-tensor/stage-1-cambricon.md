@@ -173,3 +173,20 @@ done
 1. **InfiniRT Cambricon 维护者与 SDK 维护者**先执行 `MLU_VISIBLE_DEVICES=0 "$BUILD/tests/test_cambricon_graph"`，核查图实例销毁故障。处理后在新轮次重跑完整 CTest 并复核内外层标记。
 2. **InfiniOps 框架维护者**确认测试收集与 Cambricon 版 PyTorch 的兼容性。确定可复验版本后，由平台负责人按第 3 节在新目录重跑原 smoke 命令，核对 MLU 覆盖。若触发外部编译失败，补做父提交对照。
 3. **阶段负责人**按[实施方案第 6 节](implementation-plan.md#6-跨平台开发与交接)复核第 1 轮及对应 Git 提交，保留两端历史和未决项。后续结果在本页追加。
+
+## 下一轮补验要求
+
+2026-12-16 需求方批准与阶段 2 并行。以下为任务单，尚无第 2 轮实测。保留上文第 1 轮。先按第 1 节核对两仓固定代码和新的文档提交，从指定 `DOC_REV` 单独建立 `docs/stage-1-cambricon-round-2`。本轮 Ops 仍用 `a95428fa225de5862c51b382ffca1eb687b4bc68`。使用第 2、3 节在同台可见 MLU 上分别重建基线和候选，InfiniRT 依次为 `1960d2c69ccd6d6c8f18742d734d8333a2cdc422`、`073f3d3b49edc6d314222cb017247e55ed593ce9`，各自独立源码、安装和日志目录。不要混入阶段 2 改动。
+
+在各自安装环境中先执行原 smoke，记录 `revision=base` 或 `revision=candidate`，分别保存原命令的日志、退出码和 JUnit。**仅当两版均因同一个文件缺少 `torch.uint32` 中断**，经需求方确认，两版统一临时排除该文件，均执行下列命令。若收集正常则直接对照原结果。出现单边中断或其他错误，保留证据并上报，不扩大排除范围。
+
+```bash
+rc=0
+python -m pytest tests -m smoke -q -rs --ignore=tests/test_topk_softmax.py \
+  --junitxml="$WORK/smoke-$revision-comparison.xml" \
+  >"$WORK/smoke-$revision-comparison.log" 2>&1 || rc=$?
+printf 'comparison exit=%s\n' "$rc"
+tail -20 "$WORK/smoke-$revision-comparison.log"
+```
+
+逐项比对同参数旧用例的状态、缺失、跳过及失败原因。核对 `mlu` 实际执行数和第 3 节外部编译对照。基线已有问题保留失败，不负责修复。被排除文件仍未执行，不能算通过。无 MLU 实测则继续待验。在本文末尾按[第 6.5 节](implementation-plan.md#65-平台接手与回填模板)新起第 2 轮，分别列出原命令与对照结果，仅提交本页并交回完整 Git 引用。
