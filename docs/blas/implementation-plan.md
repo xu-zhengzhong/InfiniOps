@@ -54,10 +54,72 @@
 
 **判定。** 在同一平台和配置内，按 `nodeid` 与失败环节计算“候选失败集合减基线失败集合”。同一用例失败原因改变时，单独复核能否在基线复现。构建、导入、收集、崩溃和超时另列。逐项解释消失的用例和新增跳过，不能用跳过或其他用例恢复抵消新增失败。新增失败差集为空、累计专项通过且覆盖可核实才通过。缺失实测证据时记为待补验。
 
-## 跨平台交接
+## GitHub 跨平台交接
 
-每阶段按[交接模板](handoff-template.md)建立一份 `stage-N-handoff.md`，将同一阶段的发出、回填和结论保存在一起。
+两端共用 [xu-zhengzhong/InfiniOps](https://github.com/xu-zhengzhong/InfiniOps) 的 `feat/blas-fp32` 分支。每阶段按[交接模板](handoff-template.md)维护一份 `docs/blas/stage-N-handoff.md`。代码、用例、脱敏后的结果摘要和阻塞记录均从该分支获取。交接时不改 `master`，无需开 PR。按现有[工作流](../../.github/workflows/ci_test.yml)，推送此分支不会自动触发硬件 CI，格式检查通过不能替代真机验收。
 
-1. **MetaX 发出。** 完成本阶段公共接口、测试和 MetaX 实现，按上文验收后交付可复现版本、例程映射、输入及期望、测试命令、报告索引和差集。阶段 0 发出接口与探针证据。未通过时先记录问题，不启动该阶段 Cambricon 开发。
-2. **Cambricon 接收。** 核对交付版本，在同一接口和测试上补齐 BANG C 实现，按本机基线复验并回填。不得因两端差异自行改变接口、削减样例或放宽容差。涉及共享内容的修订先回到 MetaX 复验，再由 Cambricon 验证修订版。
-3. **阶段结项。** 记录双方验证版本、遗留与已确认决定。真机不可用、交付物不全或存在未决差异时写清待补验项和复跑步骤。双平台通过后将文档与代码版本作为下一阶段输入，阶段 11 汇总最终支持矩阵。
+### 发出与回填
+
+同一时间只由交接记录中指定的平台更新分支。每轮先提交代码和测试，使用干净的实测提交运行验收，再单独提交交接文档及证据摘要。文档写入接收和实测的完整 SHA。本轮交接 SHA 由推送后核对的文档提交确定，下一轮接收时回填。
+
+| 交接状态 | 接手方 | 允许的工作 |
+| --- | --- | --- |
+| 待验证 / 待补验 | 文档指定的平台 | 只继续本阶段待办，写明阻塞原因、复现命令和缺少的证据 |
+| 待 Cambricon 接手 | Cambricon | MetaX 通过后，按同一接口、输入和期望实现 BANG C 并回填实测结果。阶段 0 只核验环境和基线 |
+| 通过 | 下一阶段的 MetaX | 双端验收均通过后，引用上一阶段交接提交启动下一阶段。阶段 11 改为汇总最终支持矩阵 |
+
+Cambricon 如需修改共享实现、用例或预期，记录原因并转回 MetaX 补验，再由 Cambricon 复验修订版。不得自行削减样例或放宽容差。保留每轮结果和遗留决定。报告优先提供仓库内相对链接，已有 GitHub Actions 运行可附运行链接、文件名和校验值。原始日志、构建产物和凭据不提交。接收方无法取得必要证据时，按文档复跑并保持待补验。
+
+从仓库根目录执行，`N` 取本阶段编号。使用已登录的 HTTPS 或 SSH 连接。若 `origin` 使用 HTTPS 且仅 SSH 有写权限，可将下面的 `git push` 替换为 `git -c remote.origin.pushurl=git@github.com:xu-zhengzhong/InfiniOps.git push`，其余参数不变。
+
+```bash
+set -euo pipefail
+N=0
+branch=feat/blas-fp32
+doc="docs/blas/stage-$N-handoff.md"
+repo=xu-zhengzhong/InfiniOps.git
+case "$(git remote get-url --push --all origin)" in
+  "https://github.com/$repo"|"git@github.com:$repo") ;;
+  *) echo "Check the origin push URL" >&2; exit 1 ;;
+esac
+test "$(git branch --show-current)" = "$branch"
+test -z "$(git status --porcelain)"
+handoff=$(git rev-parse HEAD)
+test "$(git log -1 --format=%H -- "$doc")" = "$handoff"
+git push --no-follow-tags --set-upstream origin "HEAD:refs/heads/$branch"
+test "$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1)" = "$handoff"
+printf 'https://github.com/xu-zhengzhong/InfiniOps/blob/%s/%s\n' "$handoff" "$doc"
+```
+
+以上命令输出本轮固定链接。推送被拒或远端 SHA 不一致时先停止交接，重新获取远端记录，核对最新接手方和差异。禁止强推和改写已发出的历史。
+
+### 换机接收
+
+首次在新机器上克隆完整分支。已有专用工作目录时，从下一段的版本核对开始。
+
+```bash
+git clone --branch feat/blas-fp32 --single-branch \
+  https://github.com/xu-zhengzhong/InfiniOps.git InfiniOps-blas
+cd InfiniOps-blas
+```
+
+按固定链接设置 `HANDOFF` 为其中的完整提交 SHA，并设置阶段号。在干净工作区核对远端、固定基线和交接文档，拒绝过期交接。仅允许快进更新。
+
+```bash
+set -euo pipefail
+N=0
+branch=feat/blas-fp32
+doc="docs/blas/stage-$N-handoff.md"
+base=a95428fa225de5862c51b382ffca1eb687b4bc68
+git fetch origin "refs/heads/$branch:refs/remotes/origin/$branch"
+test "$(git rev-parse "origin/$branch")" = "${HANDOFF:?Set HANDOFF to the full SHA}"
+git merge-base --is-ancestor "$base" "$HANDOFF"
+test "$(git log -1 --format=%H "$HANDOFF" -- "$doc")" = "$HANDOFF"
+test -z "$(git status --porcelain)"
+git switch "$branch"
+git merge --ff-only "$HANDOFF"
+test "$(git rev-parse HEAD)" = "$HANDOFF"
+git show "$HANDOFF:$doc"
+```
+
+核对本轮状态及接手方。将本轮最后一次实测的代码 SHA 赋给 `TESTED`，执行 `git merge-base --is-ancestor "$TESTED" HEAD` 和 `git diff --name-only "$TESTED" HEAD`，确认实测后只有文档和证据变更。若存在未验证的代码差异，先退回补验。完成后在同一文件追加记录，按“发出与回填”步骤推送。

@@ -2,7 +2,9 @@
 
 ## 1. 范围与结论
 
-**待补验，2026-12-16。阶段 1 尚未启动。** 需求方已确认逐阶段完成双端真机验收。先在指定 MetaX CI 镜像补验，完成本页第 4 节后再交给 Cambricon。两端均通过后才进入阶段 1。
+**待补验，2026-12-16。下一接手方为 MetaX，阶段 1 尚未启动。** 先在指定 MetaX CI 镜像补验，完成本页第 4 节后再交给 Cambricon。两端均通过后才进入阶段 1。
+
+从 [xu-zhengzhong/InfiniOps](https://github.com/xu-zhengzhong/InfiniOps) 的 `feat/blas-fp32` 分支按 [GitHub 跨平台交接](implementation-plan.md#github-跨平台交接)接收本页，使用 `N=0`。首次接收核对下表基线和探针提交，再执行第 4 节。补验后在本页追加接收 SHA、实测 SHA、环境、证据和结论，更新状态及接手方，推送至同一分支。当前推送只交接阻塞记录。
 
 - [接口清单](api.md)覆盖 11 个 Level 1、16 个 Level 2、6 个 Level 3 单精度实数例程。其余 10 个复数专属算子和已有算子的复数形式留待后续。
 - [实施方案](implementation-plan.md)列出了各阶段准入和验收条件。当前仅新增文档和独立 SDK 探针，没有新增算子注册、修改绑定或改变已有算子。
@@ -13,14 +15,13 @@
 | 项目 | 版本或路径 |
 | --- | --- |
 | InfiniOps | `master` 和 `origin/master` 均为 `a95428fa225de5862c51b382ffca1eb687b4bc68`，分别通过 `git archive` 导出干净源码 |
-| SDK 探针 | 本地分支 `feat/blas-fp32`，实测脚本提交 `42c07efdaa64f83fe4b48d228866476993502584` |
+| SDK 探针 | 实测脚本提交 `42c07efdaa64f83fe4b48d228866476993502584`，首次接收时 `git rev-parse HEAD:scripts/blas` 应为 `571b7dd824e343a2b8dc3a30d4a7681717fc0692` |
 | InfiniRT | `9efe3996ead72121413e17ea9edc0832a6316e64`，CPU + MetaX，Release |
 | 设备 | MetaX C550，驱动 3.3.12。基线使用物理卡 7（`0000:da:00.0`），最终探针使用空闲的物理卡 6（`0000:cb:00.0`），分别映射为逻辑卡 0 |
 | SDK | MACA 3.5.3.18，`/opt/maca-3.5.3/lib/libmcblas.so`，`mcblasGetVersion` 返回 10 |
 | 编译环境 | Ubuntu 24.04，mxcc 1.0.0，GCC 13.3，CMake 3.31.10，Ninja 1.11.1 |
 | 测试环境 | Python 3.12.11，PyTorch 2.8.0+metax3.5.3.9，pybind11 3.1.0，libclang 18.1.1，pytest 8.4.1，pytest-xdist 3.9.0 |
-| 本机产物 | `/tmp/infiniops-blas-run/` 下的 `rt-prefix`、`cpu-pkg-{smoke,full}/infini`、`log/`。临时路径不随 Git 交付，跨机按下文重新生成 |
-| 本机证据包 | `/tmp/infiniops-blas-run/stage-0-evidence.tar.gz`，含构建和测试脚本、日志、失败清单、pytest 明细、JUnit 及最终 SDK 探针报告 |
+| GitHub 可获取的证据 | 第 3 节的基线统计、失败分组、逐例程预查结果及探针源码。原始报告文件名仅供本机追溯，换机按第 4 节重新生成 |
 
 ## 3. 本机预查结果
 
@@ -64,19 +65,66 @@
 
 两个范数差异在本机两张卡上均可复现。保持参考值和容差不变。若目标 CI 版本也有差异，先确认特殊值契约，再完成 MetaX 交接。
 
+<details>
+<summary>MACA 3.5.3 预查明细，33 个例程、144 个用例</summary>
+
+下表取自上述报告的 `routines`。用例名对应探针的 `variant`。每项均完成同步且返回预期状态，其中两项 `invalid_lda` 返回 7，其余返回 0。数值差异单列。
+
+| mcBLAS 入口 | 通过的用例 | 数值差异 |
+| --- | --- | --- |
+| `mcblasSasum` | `basic`、`strided`、`empty` | 无 |
+| `mcblasSaxpy` | `basic`、`strided`、`empty`、`negative_x`、`negative_y`、`zero_alpha` | 无 |
+| `mcblasScopy` | `basic`、`strided`、`empty`、`negative_x`、`negative_y` | 无 |
+| `mcblasSdot` | `basic`、`strided`、`empty`、`negative_x`、`negative_y` | 无 |
+| `mcblasSgbmv` | `basic`、`trans_c`、`negative`、`empty` | 无 |
+| `mcblasSgemm` | `basic`、`trans_c`、`empty`、`invalid_lda`、`zero_alpha`、`zero_beta` | 无 |
+| `mcblasSgemv` | `basic`、`trans_c`、`negative`、`empty`、`invalid_lda`、`zero_alpha`、`zero_beta` | 无 |
+| `mcblasSger` | `basic`、`negative`、`empty`、`zero_alpha` | 无 |
+| `mcblasIsamax` | `basic`、`strided`、`empty`、`nan_order` | 无 |
+| `mcblasIsamin` | `basic`、`strided`、`empty`、`nan_order` | 无 |
+| `mcblasSnrm2` | `basic`、`strided`、`empty` | `large`、`small` |
+| `mcblasSrot` | `basic`、`strided`、`empty`、`negative_x`、`negative_y` | 无 |
+| `mcblasSrotm` | `flag_-2`、`basic`、`flag_0`、`flag_1`、`strided`、`empty`、`negative_x`、`negative_y` | 无 |
+| `mcblasSsbmv` | `basic`、`empty`、`negative` | 无 |
+| `mcblasSscal` | `basic`、`strided`、`empty` | 无 |
+| `mcblasSspmv` | `basic`、`empty`、`negative` | 无 |
+| `mcblasSspr` | `basic`、`empty`、`zero_alpha`、`negative` | 无 |
+| `mcblasSspr2` | `basic`、`empty`、`zero_alpha`、`negative` | 无 |
+| `mcblasSswap` | `basic`、`strided`、`empty`、`negative_x`、`negative_y` | 无 |
+| `mcblasSsymm` | `basic`、`empty` | 无 |
+| `mcblasSsymv` | `basic`、`empty`、`negative` | 无 |
+| `mcblasSsyr` | `basic`、`empty`、`zero_alpha`、`negative` | 无 |
+| `mcblasSsyr2` | `basic`、`empty`、`zero_alpha`、`negative` | 无 |
+| `mcblasSsyr2k` | `basic`、`trans_c`、`empty` | 无 |
+| `mcblasSsyrk` | `basic`、`trans_c`、`empty` | 无 |
+| `mcblasStbmv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+| `mcblasStbsv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+| `mcblasStpmv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+| `mcblasStpsv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+| `mcblasStrmm` | `empty`、`basic`、`trans_c` | 无 |
+| `mcblasStrmv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+| `mcblasStrsm` | `empty`、`basic`、`trans_c`、`zero_alpha` | 无 |
+| `mcblasStrsv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
+
+</details>
+
 ## 4. MetaX 复跑及发出条件
 
 ### 直接探测 SDK
 
-在包含本阶段脚本的 InfiniOps 目录内运行。使用 CI 分配的单卡，记录镜像摘要、驱动、`MACA_PATH`、`mxcc --version` 和实际的 SDK 版本。
+在核对过交接提交的 InfiniOps 根目录内运行。使用 CI 分配的单卡，记录镜像摘要、驱动、`MACA_PATH`、`mxcc --version` 和实际的 SDK 版本。
 
 ```bash
 export MACA_PATH=/opt/maca
 export OMP_NUM_THREADS=1
 PROBE=$(mktemp -d)
-python -B scripts/blas/probe_mcblas.py --report "$PROBE/probe.json"
-# Keep the single-routine report separate.
-python -B scripts/blas/probe_mcblas.py --op nrm2 --report "$PROBE/nrm2.json"
+all_status=0
+nrm2_status=0
+python -B scripts/blas/probe_mcblas.py --report "$PROBE/probe.json" || all_status=$?
+python -B scripts/blas/probe_mcblas.py --op nrm2 --report "$PROBE/nrm2.json" || nrm2_status=$?
+printf 'all=%s\nnrm2=%s\n' "$all_status" "$nrm2_status" | tee "$PROBE/status.txt"
+sha256sum "$PROBE/probe.json" "$PROBE/nrm2.json"
+test "$all_status" = 0 && test "$nrm2_status" = 0
 ```
 
 [探针](../../scripts/blas/probe_mcblas.py)不导入 InfiniOps。它先用 mxcc 编译链接对 SDK 入口的引用，再由子进程逐项执行。遇到崩溃或单例程超过 90 秒时记录异常，重启子进程继续余下例程。每个例程使用独立句柄、非默认流和 DEVICE 指针模式。报告保留头文件声明、导出符号、调用状态、流同步、实际输出和异常。进程退出异常时检查最后一个未完成用例并单独复现。
@@ -121,6 +169,7 @@ for mode in smoke full; do (
   python -m pip install . --no-build-isolation --no-deps \
     --target "$RUN/pkg-$mode" \
     -C "cmake.define.INFINI_RT_ROOT=$INFINI_RT_ROOT" \
+    -C cmake.define.AUTO_DETECT_DEVICES=OFF -C cmake.define.AUTO_DETECT_BACKENDS=OFF \
     -C "cmake.define.$backend=ON" -C cmake.define.WITH_CPU=ON \
     -C "cmake.define.INFINI_OPS_SMOKE_BUILD=$smoke" \
     >"$RUN/build-$mode.log" 2>&1
@@ -145,7 +194,7 @@ done
 
 归档两个模式的构建日志、测试日志、退出码、JSON、`.details.jsonl` 和 JUnit。保留收集期跳过和报错，pytest 汇总可能与仅含测试条目的 JSON 数量不同。后续按同平台、同配置比较 `nodeid`、失败环节和原因，另外检查新增跳过和消失用例。仓库 `scripts/report/compare.py` 的算子汇总可作辅助，外部 C++ 等无算子名的用例须单独核对。
 
-MetaX 交接前逐项核对全部 33 个例程及边界结果。目标版本的同名例程缺失、设备指针模式不支持或数值语义有争议时，附复现命令、报告和设备版本向需求方确认，不能用其他例程代替。补齐基线后记录实测提交和设备信息，发给 Cambricon 的材料包含本页、接口表、用例源码和目标版本报告。
+MetaX 交接前逐项核对全部 33 个例程及边界结果。目标版本的同名例程缺失、设备指针模式不支持或数值语义有争议时，附复现命令、报告和设备版本向需求方确认，不能用其他例程代替。补齐基线后记录实测提交和设备信息，随本页提交目标版本的脱敏报告摘要、原始报告校验值及复现入口。MetaX 验收通过后将状态改为“待 Cambricon 接手”，推送并核对固定链接。
 
 ## 5. Cambricon 回填
 
