@@ -14,7 +14,7 @@ import torch
 import infini.ops as ops
 
 from tests.test_cpp_api import _compile_cpp, _run
-from tests.utils import get_available_devices, get_stream
+from tests.utils import get_stream
 
 
 pytestmark = pytest.mark.skipif(
@@ -22,9 +22,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.fixture(params=[d for d in get_available_devices() if d in ("cuda", "mlu")])
-def accelerator(request):
-    return request.param
+@pytest.fixture
+def accelerator(device):
+    if device not in ("cuda", "mlu"):
+        pytest.skip("requires a sparse accelerator")
+
+    return device
 
 
 def test_coo_ownership_and_rebinding(accelerator):

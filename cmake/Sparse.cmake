@@ -36,6 +36,8 @@ function(_infini_ops_check_sparse)
     endif()
 
     if(WITH_METAX)
+        # Reconfiguration may select a different SDK under MACA_PATH.
+        unset(MACA_SPARSE_LIB CACHE)
         find_library(MACA_SPARSE_LIB NAMES mcsparse
             PATHS "${MACA_PATH}/lib" "${MACA_PATH}/lib64" NO_DEFAULT_PATH)
         if(EXISTS "${MACA_PATH}/include/mcsparse/mcsparse.h" AND EXISTS "${MACA_SPARSE_LIB}")

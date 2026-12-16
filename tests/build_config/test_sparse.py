@@ -54,11 +54,31 @@ def test_sparse_dependency_modes(tmp_path, case, diagnostic):
         "add_library(infinirt INTERFACE IMPORTED)\n"
         "set(GENERATE_OPERATOR_CALL_INSTANTIATIONS ON)\n"
         'set(INFINI_RT_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include")\n'
-        'set(MACA_PATH "${CMAKE_CURRENT_SOURCE_DIR}")\n'
         'set(NEUWARE_HOME "${CMAKE_CURRENT_SOURCE_DIR}")\n'
         f'include("{(ROOT / "cmake/Sparse.cmake").as_posix()}")\n'
         'message(STATUS "Wrapper flags: ${_sparse_generator_args}")\n'
     )
+
+    if case == "missing_sdk":
+        # Reconfigure with the same headers after moving the library out of
+        # the selected SDK, while the old file still exists on disk.
+        previous = tmp_path / "previous"
+
+        for sdk in (previous, tmp_path):
+            headers = sdk / "include/mcsparse"
+            headers.mkdir(parents=True)
+            (headers / "mcsparse.h").write_text(
+                "void mcsparseGather(); void mcsparseScatter();\n"
+            )
+
+        (previous / "lib").mkdir()
+        library = previous / "lib/libmcsparse.so"
+        subprocess.run(
+            [compiler, "-x", "c++", "-shared", "-fPIC", "-", "-o", str(library)],
+            input="void mcsparseGather() {} void mcsparseScatter() {}",
+            text=True,
+            check=True,
+        )
 
     for mode in ("OFF", "AUTO", "ON"):
         args = [
@@ -80,6 +100,17 @@ def test_sparse_dependency_modes(tmp_path, case, diagnostic):
         if case != "missing_cncc":
             args.append(f"-DCNCC_COMPILER={compiler}")
 
+        if case == "missing_sdk" and mode == "AUTO":
+            enabled = subprocess.run(
+                [*args, f"-DMACA_PATH={previous}"],
+                capture_output=True,
+                text=True,
+                timeout=45,
+                check=True,
+            )
+            assert "Wrapper flags: --enable-sparse" in enabled.stdout
+
+        args.append(f"-DMACA_PATH={tmp_path}")
         result = subprocess.run(args, capture_output=True, text=True, timeout=45)
         output = result.stdout + result.stderr
 
