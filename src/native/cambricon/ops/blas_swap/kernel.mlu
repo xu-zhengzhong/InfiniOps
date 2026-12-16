@@ -1,0 +1,27 @@
+#include "kernel.h"
+#include "native/cambricon/kernel_utils.h"
+
+namespace infini::ops::blas::cambricon {
+namespace {
+
+__mlu_global__ void SwapKernel(std::size_t n, std::uint32_t* x,
+                               std::int64_t incx, std::uint32_t* y,
+                               std::int64_t incy) {
+  const auto range = ops::cambricon::kernel_utils::GetTaskRange(n);
+  for (std::int64_t i = range.begin, end = range.end; i < end; ++i) {
+    const auto a = x[i * incx];
+    const auto b = y[i * incy];
+    x[i * incx] = b;
+    y[i * incy] = a;
+  }
+}
+
+}  // namespace
+
+void LaunchSwap(cnrtDim3_t dim, cnrtQueue_t queue, std::size_t n,
+                std::uint32_t* x, std::int64_t incx, std::uint32_t* y,
+                std::int64_t incy) {
+  SwapKernel<<<dim, cnrtFuncTypeBlock, queue>>>(n, x, incx, y, incy);
+}
+
+}  // namespace infini::ops::blas::cambricon

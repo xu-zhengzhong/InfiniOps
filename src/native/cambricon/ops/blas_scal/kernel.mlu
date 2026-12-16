@@ -1,0 +1,23 @@
+#include "kernel.h"
+#include "native/cambricon/kernel_utils.h"
+
+namespace infini::ops::blas::cambricon {
+namespace {
+
+__mlu_global__ void ScalKernel(std::size_t n, const float* alpha, float* x,
+                               std::int64_t incx) {
+  const float scale = *alpha;
+  const auto range = ops::cambricon::kernel_utils::GetTaskRange(n);
+  for (std::int64_t i = range.begin, end = range.end; i < end; ++i) {
+    x[i * incx] *= scale;
+  }
+}
+
+}  // namespace
+
+void LaunchScal(cnrtDim3_t dim, cnrtQueue_t queue, std::size_t n,
+                const float* alpha, float* x, std::int64_t incx) {
+  ScalKernel<<<dim, cnrtFuncTypeBlock, queue>>>(n, alpha, x, incx);
+}
+
+}  // namespace infini::ops::blas::cambricon
