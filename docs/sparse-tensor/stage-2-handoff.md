@@ -8,8 +8,12 @@
 | 前序与契约 | 依照[实施方案](implementation-plan.md)、[阶段 0 数据](stage-0-handoff.md)和[阶段 1 复核](stage-1-handoff.md)。InfiniRT 后续统一合入，不列未决。SpMM 异常留到阶段 6 收尾，原始失败及写入约束保留 |
 | 固定主分支 | InfiniRT `1960d2c69ccd6d6c8f18742d734d8333a2cdc422`，InfiniOps `a95428fa225de5862c51b382ffca1eb687b4bc68`。既有回归以同环境逐项无新增失败验收，不修主分支原有问题 |
 | 运行时依赖 | `RT_REV=073f3d3b49edc6d314222cb017247e55ed593ce9`，`xu-zhengzhong/InfiniRT` 的 `feat/sparse-tensor-view`，先构建本平台的头库。阶段 2 未改 InfiniRT |
-| 本机交付及跨机待验 | `OPS_REV=668220ab44338f14020bc73df03c1911717ca6a1`，InfiniOps `feat/sparse-tensor-gather-scatter`，基于 `6891fceb1a08a92075387ac63dbbb6b8e90e206b`。两仓未提供 PR 号。代码与测试固定到 `OPS_REV`，随 Git 引用单独给出含本页的 `DOC_REV`。未推送，离线交付可用附带的两仓 Git bundle |
+| 本机交付及跨机待验 | `OPS_REV=668220ab44338f14020bc73df03c1911717ca6a1`，InfiniOps `feat/sparse-tensor-gather-scatter`，基于 `6891fceb1a08a92075387ac63dbbb6b8e90e206b`。代码与测试固定到 `OPS_REV`，随 GitHub 分支单独给出含本页的 `DOC_REV`。本次交接不创建 PR |
 | 本机环境 | Linux x86_64，Xeon Gold 6530，MXC550，KMD 3.3.12，MACA 3.2.1.10，mxcc 1.0.0，GCC 11.4，C++17，CMake 3.31.10，Ninja，Python 3.10.10，PyTorch 2.4.0+metax3.2.1.3，C++11 ABI 1，pytest 8.4.1，pybind11 3.1.0，libclang 18.1.1，nlohmann/json 3.12.0 |
+
+## GitHub 交接
+
+2026-12-16 按需求方决定，本轮及后续阶段统一走[远端分支交接流程](implementation-plan.md#62-用-git-交接与回传)。从 [InfiniOps 阶段 2 分支](https://github.com/xu-zhengzhong/InfiniOps/tree/feat/sparse-tensor-gather-scatter) 获取代码、测试、方案和回填模板，从 [InfiniRT 依赖分支](https://github.com/xu-zhengzhong/InfiniRT/tree/feat/sparse-tensor-view) 获取运行时。原交接提交 `5dda25bfff259bf3cd53c60c445f9023c657515a` 保留。此次调整仅涉及文档，沿用原代码版本和验证结果。新机按[接手单第 1 节](stage-2-cambricon.md#1-获取固定版本)校验后，在独立分支回填。
 
 ## 分工与进展
 
@@ -208,7 +212,7 @@ PY
 
 ## 验收证据
 
-统计顺序为通过 / 失败 / 跳过，未选中单列。复跑、内层消费者和分项不累加。原始记录位于对应构建目录的 `config.log`、`build.log`、`install.log`、各测试名的 `.log` 和 `.xml`。交付附件 `stage-2-evidence.zip` 提供可公开的逐项对照、稀疏调用跟踪摘要和配置结果。
+统计顺序为通过 / 失败 / 跳过，未选中单列。复跑、内层消费者和分项不累加。原始记录位于对应构建目录的 `config.log`、`build.log`、`install.log`、各测试名的 `.log` 和 `.xml`。原交付附件 `stage-2-evidence.zip` 提供逐项对照、稀疏调用跟踪摘要和配置结果。该附件未纳入 Git，Cambricon 接手所需的源码、测试和步骤均在两仓指定提交中。
 
 ### 开发与复验轮次
 

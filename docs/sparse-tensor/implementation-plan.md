@@ -270,7 +270,9 @@ python -m pytest tests/test_spblas_*.py --devices cambricon -q -rs
 
 ### 6.2 用 Git 交接与回传
 
-只通过双方可访问的 Git 分支或提交交接。发出方给出仓库地址、可获取的分支或引用、下表中的完整提交号、阶段和接手文件路径。分支用于获取，完整提交号用于复现。交接文档的提交号在提交后随 Git 引用告知接手方，由接手方记入回填，避免要求文档引用自身提交。
+自阶段 2 起，跨机交接和平台回填统一使用 GitHub 远端分支。两仓的 `xuzz` 分别对应 [InfiniRT](https://github.com/xu-zhengzhong/InfiniRT) 和 [InfiniOps](https://github.com/xu-zhengzhong/InfiniOps)。发出方在授权范围内推送指定分支，已有可获取的依赖分支只需核验。用 `git ls-remote --heads` 核对远端引用，再从远端全新克隆，检查固定提交、依赖和接手材料。交接本身不创建 PR、不合入 `master`，也不改变阶段准入。
+
+交付时列出仓库地址、远端分支、下表中的完整提交号、阶段、接手文件路径、接手命令和简要 Codex 提示词。分支用于获取，完整提交号用于复现。交接文档的提交号在提交后随 Git 引用告知接手方，由接手方记入回填，避免要求文档引用自身提交。
 
 | 变量 | 对应内容 |
 | --- | --- |
@@ -280,20 +282,25 @@ python -m pytest tests/test_spblas_*.py --devices cambricon -q -rs
 
 本地分支、工作区未提交文件和安装包版本号均不足以完成跨机交接。材料尚未提交或另一端无法获取时，注明缺少的引用，由发出方补齐。不得自行换用分支最新提交、其他机器的生成目录、安装前缀或二进制库。
 
-以下为阶段 1 起的接收示例。在 Bash 中设置两个 Git 地址 `RT_URL`、`OPS_URL` 和上表的提交号。示例使用全新目录和可克隆的分支。若需单独获取评审引用，先在对应仓库执行 `git fetch origin <引用>`。任一校验失败时停止该任务并回报。
+以下为两仓接收示例。在 Bash 中设置该轮的代码分支名 `RT_BRANCH`、`OPS_BRANCH` 及上表的完整提交号。若文档或回填在独立分支，另设 `DOC_BRANCH`，否则使用 `OPS_BRANCH`。示例克隆完整分支历史，分别检查提交在对应分支上可达。任一校验失败时停止该任务并回报。
 
 ```bash
 set -eo pipefail
 ROOT=$(mktemp -d)
 RT_REPO="$ROOT/InfiniRT"
 OPS_REPO="$ROOT/InfiniOps"
-git clone --no-checkout "$RT_URL" "$RT_REPO"
-git clone --no-checkout "$OPS_URL" "$OPS_REPO"
-# 仅评审引用可达的提交，在此处先用 git -C <仓库> fetch origin <引用> 获取。
+RT_URL=https://github.com/xu-zhengzhong/InfiniRT.git
+OPS_URL=https://github.com/xu-zhengzhong/InfiniOps.git
+git clone --no-checkout -o xuzz -b "${RT_BRANCH:?}" "$RT_URL" "$RT_REPO"
+git clone --no-checkout -o xuzz -b "${OPS_BRANCH:?}" "$OPS_URL" "$OPS_REPO"
+DOC_BRANCH=${DOC_BRANCH:-$OPS_BRANCH}
+git -C "$RT_REPO" merge-base --is-ancestor "${RT_REV:?}" "refs/remotes/xuzz/$RT_BRANCH"
 test "$(git -C "$RT_REPO" rev-parse --verify "$RT_REV^{commit}")" = "$RT_REV"
-for rev in "$OPS_REV" "$DOC_REV"; do
+for rev in "${OPS_REV:?}" "${DOC_REV:?}"; do
   test "$(git -C "$OPS_REPO" rev-parse --verify "$rev^{commit}")" = "$rev"
 done
+git -C "$OPS_REPO" merge-base --is-ancestor "$OPS_REV" "refs/remotes/xuzz/$OPS_BRANCH"
+git -C "$OPS_REPO" merge-base --is-ancestor "$DOC_REV" "refs/remotes/xuzz/$DOC_BRANCH"
 git -C "$RT_REPO" switch --detach "$RT_REV"
 git -C "$OPS_REPO" switch --detach "$DOC_REV"
 cd "$OPS_REPO"

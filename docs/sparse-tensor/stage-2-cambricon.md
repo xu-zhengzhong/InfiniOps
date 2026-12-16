@@ -4,11 +4,15 @@
 
 ## 1. 获取固定版本
 
-按[第 6.2 节](implementation-plan.md#62-用-git-交接与回传)接收。用 Bash，先设置发出方给出的完整 `DOC_REV` 和可访问的 `OPS_URL`。如收到两仓自包含 Git bundle，`RT_URL` 和 `OPS_URL` 分别为对应文件绝对路径，`git clone` 与 `git fetch` 均可读取。仅本地分支名无法跨机取件。缺对象或校验不符即停止，交由发出方补齐。
+按[第 6.2 节](implementation-plan.md#62-用-git-交接与回传)从 GitHub 的两仓分支接收。用 Bash，先将 `DOC_REV` 设为发出方给出的完整文档提交号。缺对象或校验不符即停止，交由发出方补齐。以下命令将远端命名为 `xuzz`，只在新目录创建本地回填分支。
 
 ```bash
 set -eo pipefail
-RT_URL=${RT_URL:-https://github.com/xu-zhengzhong/InfiniRT.git}
+: "${DOC_REV:?Set DOC_REV to the supplied full documentation commit}"
+RT_URL=https://github.com/xu-zhengzhong/InfiniRT.git
+OPS_URL=https://github.com/xu-zhengzhong/InfiniOps.git
+RT_BRANCH=feat/sparse-tensor-view
+OPS_BRANCH=feat/sparse-tensor-gather-scatter
 RT_REV=073f3d3b49edc6d314222cb017247e55ed593ce9
 OPS_REV=668220ab44338f14020bc73df03c1911717ca6a1
 BASE_RT=1960d2c69ccd6d6c8f18742d734d8333a2cdc422
@@ -16,19 +20,30 @@ BASE_OPS=a95428fa225de5862c51b382ffca1eb687b4bc68
 WORK=$(mktemp -d)
 RT_REPO="$WORK/InfiniRT"
 OPS_REPO="$WORK/InfiniOps"
-git clone --no-checkout -b feat/sparse-tensor-view "$RT_URL" "$RT_REPO"
-git clone --no-checkout -b feat/sparse-tensor-gather-scatter "${OPS_URL:?}" "$OPS_REPO"
-test "$(git -C "$RT_REPO" rev-parse "$RT_REV^{commit}")" = "$RT_REV"
+git clone --no-checkout -o xuzz -b "$RT_BRANCH" "$RT_URL" "$RT_REPO"
+git clone --no-checkout -o xuzz -b "$OPS_BRANCH" "$OPS_URL" "$OPS_REPO"
+test "$(git -C "$RT_REPO" rev-parse --verify "$RT_REV^{commit}")" = "$RT_REV"
+git -C "$RT_REPO" merge-base --is-ancestor "$RT_REV" "refs/remotes/xuzz/$RT_BRANCH"
 test "$(git -C "$RT_REPO" rev-parse "$RT_REV^")" = "$BASE_RT"
+git -C "$RT_REPO" switch --detach "$RT_REV"
+test -s "$RT_REPO/include/infini/rt/sparse_tensor_view.h"
 cd "$OPS_REPO"
-for rev in "$BASE_OPS" "$OPS_REV" "${DOC_REV:?}"; do
+for rev in "$BASE_OPS" "$OPS_REV" "$DOC_REV"; do
   test "$(git rev-parse --verify "$rev^{commit}")" = "$rev"
 done
+git merge-base --is-ancestor "$BASE_OPS" "$OPS_REV"
 git merge-base --is-ancestor "$OPS_REV" "$DOC_REV"
+git merge-base --is-ancestor "$DOC_REV" "refs/remotes/xuzz/$OPS_BRANCH"
+git diff --exit-code "$OPS_REV" "$DOC_REV" -- . ':(exclude)docs/sparse-tensor/**'
 git switch -c docs/stage-2-cambricon "$DOC_REV"
 for f in implementation-plan stage-0-handoff stage-1-handoff stage-1-cambricon \
          stage-2-handoff stage-2-cambricon vector-ops; do
   test -s "docs/sparse-tensor/$f.md"
+done
+test -s docs/sparse-tensor/spblas_stage0.cpp
+for f in tests/spblas_vector.py tests/test_sparse_tensor.py tests/sparse_consumer.cc \
+         tests/build_config/test_sparse.py cmake/Sparse.cmake; do
+  git cat-file -e "$OPS_REV:$f"
 done
 for op in spblas_gather spblas_scatter; do
   for ext in h mlu; do
@@ -37,6 +52,8 @@ for op in spblas_gather spblas_scatter; do
   git cat-file -e "$OPS_REV:tests/test_$op.py"
 done
 ```
+
+阶段 1 补验另用 `git worktree add -b docs/stage-1-cambricon-round-2 "$WORK/ops-stage-1-docs" "$DOC_REV"`，只在该工作树追加 `stage-1-cambricon.md`，按[下一轮要求](stage-1-cambricon.md#下一轮补验要求)在独立环境用 `BASE_OPS` 构建两组对照。不要覆盖本页的 `OPS_REV` 或混用安装前缀。
 
 不在文档分支改代码。若需修复，从 `OPS_REV` 单独开 `fix/cambricon-sparse-vector` 等分支，保留失败最小复现，提交后从该实际提交重新导出运行。公共接口、参考数据、索引与写入约束不得自行调整。公共改动交回后由负责人协调两端复验。
 
@@ -59,7 +76,7 @@ assert str(torch.empty(1, device="mlu:0").device) == "mlu:0"
 PY
 ```
 
-按[阶段 1 接手单第 2 节](stage-1-cambricon.md#2-验证-infinirt)在独立源码树配置、构建、CTest 及安装。分别保存候选 `PREFIX`、固定主分支 `BASE_PREFIX`，保留本页的 `WORK` 和两仓路径。AArch64 上按实际安装位置使用 `lib64` 或 `lib`。复用同提交、同环境的该机独立前缀时核对 `cmp` 和两层执行标记。旧 RT 没有稀疏视图测试。只输出图销毁旧故障时完整 CTest 仍记失败，单项对照后继续独立验证。候选缺稀疏视图或无有效安装时停止依赖步骤。
+按[阶段 1 接手单第 2 节](stage-1-cambricon.md#2-验证-infinirt)在两个独立子 shell 中分别导出 `BASE_RT` 和 `RT_REV`，完成配置、构建、CTest 及安装。该节会重设 `WORK`，回到本页环境后分别设置基线 `BASE_PREFIX` 和候选 `PREFIX` 为实际安装路径，保留本页的 `WORK` 和两仓路径。AArch64 上按实际安装位置使用 `lib64` 或 `lib`。复用同提交、同环境的该机独立前缀时核对 `cmp` 和两层执行标记。旧 RT 没有稀疏视图测试。只输出图销毁旧故障时完整 CTest 仍记失败，单项对照后继续独立验证。候选缺稀疏视图或无有效安装时停止依赖步骤。
 
 ## 3. 构建与核查
 
@@ -185,7 +202,7 @@ cd "$OPS_REPO"
 ```
 
 - 以独立前缀检查 AUTO 有依赖且选中两项时启用、OFF 配常规白名单时排除、只选单项时另一项不编译不注册。旧 RT 或缺 cncc 应使 AUTO 提示并禁用稀疏，ON 配置报错。可在新目录用 `-DCNCC_COMPILER:FILEPATH=`、`-DINFINI_OPS_OPS=add` 模拟缺编译器，仅验配置。记录其他既有构建限制。
-- 在 `$OPS_REPO` 从本页末尾追加新轮次，仅提交本页。在代码仓和文档仓分别交回可获取的分支、完整提交号、修复情况及复验范围。新失败先记录和定位，公共改动交负责人，保留所有历史，不自行准入阶段 3。
+- 在 `$OPS_REPO` 从本页末尾追加新轮次，仅提交本页。按授权把独立回填分支推到 `xuzz`，核对远端引用后交回分支、两仓实际代码和回填的完整提交号、修复情况及复验范围。新失败先记录和定位，公共改动交负责人，保留所有历史，不自行准入阶段 3。
 
 ## 回填模板（未执行）
 
