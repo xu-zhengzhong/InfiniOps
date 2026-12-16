@@ -190,3 +190,46 @@ tail -20 "$WORK/smoke-$revision-comparison.log"
 ```
 
 逐项比对同参数旧用例的状态、缺失、跳过及失败原因。核对 `mlu` 实际执行数和第 3 节外部编译对照。基线已有问题保留失败，不负责修复。被排除文件仍未执行，不能算通过。无 MLU 实测则继续待验。在本文末尾按[第 6.5 节](implementation-plan.md#65-平台接手与回填模板)新起第 2 轮，分别列出原命令与对照结果，仅提交本页并交回完整 Git 引用。
+
+### 第 2 轮 · 2026-12-16 UTC · Cambricon 平台（Codex 执行，Git 署名 xuzhengzhong）
+
+**补验结论**　同环境对照的旧项无新增失败。候选新增的三个 RT 测试全部通过。排除获准的单个文件后，两侧各有 44 个 MLU 参数实际通过。原始图测试失败、smoke 收集中断、外部编译失败及所有跳过、未执行范围继续保留。
+
+#### 固定输入与复现环境
+
+| 输入 | 实际版本 |
+| --- | --- |
+| `DOC_REV` | `4cc96377fe1ff07222384132da6c4b2bca1a7a5d`，从 `xuzz/feat/sparse-tensor-gather-scatter` 核验，回填分支 `docs/stage-1-cambricon-round-2` |
+| 两侧 InfiniOps | 均为 `a95428fa225de5862c51b382ffca1eb687b4bc68`，分别独立导出，未引入阶段 2 代码 |
+| 基线 InfiniRT | `1960d2c69ccd6d6c8f18742d734d8333a2cdc422` |
+| 候选 InfiniRT | `073f3d3b49edc6d314222cb017247e55ed593ce9`，`xuzz/feat/sparse-tensor-view`，直接父提交为上述基线。两仓无修复提交 |
+
+已核对两仓 GitHub 引用、完整 SHA、父子关系和材料。按第 2、3 节从 Git 对象重新导出，使用独立的 `$WORK/rt-{base,candidate}` 和 `$WORK/s1-{base,candidate}`，各有源码、构建、安装和日志目录。RT 前缀为各自的 `prefix`，库在 `lib64`，Ops 在 `pkg/infini`。同卡串行执行，保留各目录 `commands.log`、`steps.log` 和各步输出。
+
+- Anolis OS 8.8 AArch64，物理卡 0 为 MLU590-M9C，驱动 5.10.35，Neuware 4.1.2，CNRT 7.1.1，CNNL 2.0.3，CNNL Extra 2.1.0，CNPAPI 4.1.1，cncc 5.1.2。宿主机设置 `MLU_VISIBLE_DEVICES=0`，PyTorch 只见一张卡，`mlu:0` 分配和回读通过。
+- Release、C++17、OpenMP 4.5、GCC 11.4.0、CMake 3.28.1、Ninja 1.11.1、Python 3.10.14、PyTorch 2.1.0（C++11 ABI 0）、torch-mlu 1.25.3+torch2.1.0、pytest 9.1.1、pybind11 2.13.6、libclang 18.1.1、nlohmann/json 3.12.0。关闭自动探测，启用 CPU + Cambricon。清除旧 Infini 路径，设置 Neuware 头库。外部测试将 `HOST_CXX` 和 `CXX` 均设为 `/usr/bin/g++`（8.5.0），两侧均把 GCC 11 的 `lib64` 加入 `LIBRARY_PATH` 和 `LD_LIBRARY_PATH` 以匹配已构建的库。
+
+#### 原始结果与对照
+
+按通过 / 失败 / 跳过统计，分项和复跑不累加。RT 设备编号与算子实现索引分开记录，阶段 1 不验收稀疏算子 slot。
+
+| 验收项 | 基线 → 候选 | 核验依据与未执行范围 |
+| --- | --- | --- |
+| RT 配置、构建、安装 | 两侧各退出 0 / 0 / 0 | Ninja `-j 8`，测试开启。两版 `ldd` 均指向各自的临时安装库，临时与正式库 `cmp` 均退出 0 |
+| 完整 CTest | 13 / 1 / 0 → 16 / 1 / 0，均退出 8，未选中 0 | 各自的 `ctest.log`、`ctest-outer.log`、`ctest-inner.log`。原有运行时、分派、稠密分配、安装及消费者均通过，无内部跳过。唯一失败为图测试 |
+| 候选稀疏工厂及分量 | 基线无此三项 → 3 / 0 / 0 | 外层有 `COO and CSR buffer checks passed on cpu:0.` 和 `COO and CSR buffer checks passed on cambricon:0.`。内层有 `Installed COO and CSR views passed.` 和 `Installed runtime passed on cambricon:0.`。旧消费者无这些输出 |
+| 稠密视图 | 两侧 160 字节、对齐 8，19 个公开成员签名一致 | 按[补充检查](stage-1-handoff.md#补充检查)使用 `lib64`，布局及去重符号文件比较均退出 0 |
+| 原始 Ops smoke 构建 | 两侧配置、构建、安装各退出 0 | `INFINI_OPS_SMOKE_BUILD=ON`，启用 Torch 和 Python 绑定，`-j 6`，各编译 15 个 `mtp_592` 内核。核对安装导入路径、进程加载库、`ldd` 和 RT `cmp` 均通过 |
+| 原命令 `python -m pytest tests -m smoke -q -rs` | 两侧均退出 2，0 / 0 / 16，另有 1 收集错误，22845 未选中 | 各自的 `smoke.log`、`smoke.xml`。均仅在 `tests/test_topk_softmax.py:14` 访问不存在的 `torch.uint32` 时中断。16 条为收集跳过，测试体和 MLU 参数实际执行均为 0 |
+| 原命令追加 `--ignore=tests/test_topk_softmax.py` | 两侧均退出 1，186 / 3 / 69，22845 未选中 | 各自的 `comparison.log`、`comparison.xml`。两侧只临时忽略这一文件，该文件未执行。69 项含 16 个收集跳过，其余 53 项涉及设备限制、缺少对应实现或 smoke 未构建的接口 |
+| 其中 MLU 参数 | 两侧均 44 / 0 / 33 | JUnit 中各有 77 条带 `mlu` 参数的记录，实际通过中各有 12 条显式 `mlu-0`。未选中数只按整个命令统计 |
+
+两次原始命令的 17 条收集记录一致。临时对照按 JUnit 类名及含参数用例名逐一核对，两侧各 258 条，无缺失、重复、增项或状态改变。去除路径和临时目标文件名差异后，失败诊断和跳过原因一致。逐项表在 `$WORK/diff-s1-{smoke,comparison}/cases.tsv`，原始诊断在同目录 `diagnostics.jsonl`。
+
+#### 失败复现和交回
+
+1. 两版单跑 `"$BUILD/tests/test_cambricon_graph"` 及 `catchsegv` 均退出 139。`graph-stack.log` 都含 `cnrtTaskTopoEntityDestroy` 和 `cnTaskTopoEntityDestroy`，与首轮独立 CNRT 诊断一致。保留 SDK 根因待查。
+2. 两个 `tests/test_cpp_api.py` 调优用例 `test_tuning_cache_round_trip`、`test_tuning_disabled_by_default` 均因外部编译器默认 C++11 ABI 与 PyTorch ABI 0 不同，链接 `LoadTuningCache(std::__cxx11::basic_string<...> const&)` 失败。用仅附加 `-D_GLIBCXX_USE_CXX11_ABI=0` 的 `/usr/bin/g++` 包装器作为 `CXX`，以 `python -m pytest --noconftest tests/test_cpp_api.py::test_tuning_cache_round_trip tests/test_cpp_api.py::test_tuning_disabled_by_default -q -rs` 单独验证这两项，两版各 2 / 0 / 0，退出 0，见 `tuning-abi0.xml`。原失败不抵消。
+3. `test_cpp_configless_calls_use_first_active_implementation` 两版均编译失败。按[外部编译失败对照](stage-1-handoff.md#外部编译失败对照)固定候选侧的原版 Ops 安装头，仅替换两版 RT 头，`g++ -fsyntax-only` 均退出 1，`configless-{base,candidate}.log` 完全一致。两种 `Make` 在 `operator.h` 第 394、407 行均报 `OperatorFactory<ConfiglessSelection>` 类型不完整。
+
+最后完成两侧旧测试逐项比较和外部消费者对照。阶段负责人可先执行 `git show xuzz/docs/stage-1-cambricon-round-2 -- docs/sparse-tensor/stage-1-cambricon.md` 复核本轮。原图销毁和测试工具链问题由相应运行时、SDK 及框架维护者跟进。兼容环境就绪后，先在两侧各重跑 `python -m pytest tests -m smoke -q -rs`，保留未排除的原始结果。InfiniRT 后续统一合入。
