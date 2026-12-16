@@ -76,6 +76,12 @@ option(GENERATE_PYTHON_BINDINGS "Generate Python bindings" OFF)
 option(INFINI_OPS_BUILD_DOCS "Build InfiniOps documentation" OFF)
 option(INFINI_OPS_ENABLE_HOST_RANGE_PROFILING
     "Enable host-side range profiling" OFF)
+set(INFINI_OPS_ENABLE_SPARSE "AUTO" CACHE STRING
+    "Build sparse operators when dependencies are available (AUTO, ON, OFF)")
+set_property(CACHE INFINI_OPS_ENABLE_SPARSE PROPERTY STRINGS AUTO ON OFF)
+if(NOT INFINI_OPS_ENABLE_SPARSE MATCHES "^(AUTO|ON|OFF)$")
+    message(FATAL_ERROR "`INFINI_OPS_ENABLE_SPARSE` must be AUTO, ON or OFF.")
+endif()
 
 set(_DEFAULT_HYGON_DTK_ROOT "/opt/dtk")
 

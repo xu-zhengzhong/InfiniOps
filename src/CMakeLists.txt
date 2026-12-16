@@ -51,6 +51,11 @@ endfunction()
 
 include(GNUInstallDirs)
 
+if(WITH_CAMBRICON)
+    find_program(CNCC_COMPILER cncc HINTS "${NEUWARE_HOME}/bin" "$ENV{NEUWARE_HOME}/bin" /usr/local/neuware/bin)
+endif()
+include("${PROJECT_SOURCE_DIR}/cmake/Sparse.cmake")
+
 find_package(nlohmann_json 3.12.0 CONFIG QUIET)
 if(NOT TARGET nlohmann_json::nlohmann_json)
     if(POLICY CMP0135)
@@ -548,7 +553,6 @@ endif()
 
 if(WITH_CAMBRICON)
     file(GLOB_RECURSE CAMBRICON_MLU_SOURCES CONFIGURE_DEPENDS "native/cambricon/ops/*/*.mlu")
-    find_program(CNCC_COMPILER cncc HINTS "${NEUWARE_HOME}/bin" "$ENV{NEUWARE_HOME}/bin" /usr/local/neuware/bin)
     if(CNCC_COMPILER)
         message(STATUS "Found cncc: ${CNCC_COMPILER}")
         separate_arguments(INFINI_MLU_HOST_ABI_FLAGS NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
@@ -571,13 +575,6 @@ if(WITH_CAMBRICON)
             )
             set_property(DIRECTORY APPEND PROPERTY CAMBRICON_OBJECTS ${out_file})
         endfunction()
-        foreach(src ${CAMBRICON_MLU_SOURCES})
-            compile_mlu_file(${src})
-        endforeach()
-        get_directory_property(CAMBRICON_OBJECT_FILES CAMBRICON_OBJECTS)
-        if(CAMBRICON_OBJECT_FILES)
-            target_sources(infiniops PRIVATE ${CAMBRICON_OBJECT_FILES})
-        endif()
     else()
         message(WARNING "cncc compiler not found. MLU kernels will not be compiled.")
     endif()
@@ -1349,7 +1346,8 @@ if(TORCH_SOURCES)
         # Vendor-specific defines required by forked `torch` headers.
         set(_torch_extra_flags "")
         if(WITH_METAX)
-            list(APPEND _torch_extra_flags "-DUSE_MACA=1" "-DWITH_METAX=1")
+            list(APPEND _torch_extra_flags "-DUSE_MACA=1" "-DWITH_METAX=1"
+                "$<$<IN_LIST:INFINI_OPS_HAS_SPARSE=1,$<TARGET_PROPERTY:infiniops,COMPILE_DEFINITIONS>>:-DINFINI_OPS_HAS_SPARSE=1>")
         endif()
         if(WITH_MARS)
             list(APPEND _torch_extra_flags "-DUSE_HPCC=1" "-DWITH_MARS=1")
@@ -1466,6 +1464,7 @@ target_include_directories(infiniops
 
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/operator.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tensor.h"
     "${PROJECT_SOURCE_DIR}/scripts/generate_public_operator_header.py"
     "${PROJECT_SOURCE_DIR}/scripts/generate_wrappers.py"
 )
@@ -1477,7 +1476,7 @@ if(GENERATE_OPERATOR_CALL_INSTANTIATIONS OR GENERATE_PYTHON_BINDINGS)
     # specializations for enabled backends, causing link-time or runtime
     # failures.
 
-    set(GENERATOR_ARGS --devices ${DEVICE_LIST})
+    set(GENERATOR_ARGS --devices ${DEVICE_LIST} ${_sparse_generator_args})
     if(_infini_ops_ops_config)
         list(APPEND GENERATOR_ARGS
             --ops-config "${_infini_ops_ops_config}")
@@ -1522,12 +1521,50 @@ if(GENERATE_OPERATOR_CALL_INSTANTIATIONS OR GENERATE_PYTHON_BINDINGS)
     endif()
 endif()
 
+# Wrapper generation emits one binding header per selected operator, including
+# in C++-only builds. Use that selection for kernels and installed headers too.
+set(_sparse_ops "")
+set(_sparse_base_excludes "")
+foreach(_op spblas_gather spblas_scatter)
+    if(_sparse_generator_args AND EXISTS "${PROJECT_SOURCE_DIR}/generated/bindings/${_op}.h")
+        list(APPEND _sparse_ops "${_op}")
+    else()
+        list(APPEND _sparse_base_excludes PATTERN "${_op}.h" EXCLUDE)
+        list(FILTER CAMBRICON_MLU_SOURCES EXCLUDE REGEX "/ops/${_op}/")
+    endif()
+endforeach()
+if(_sparse_ops)
+    message(STATUS "Sparse operators enabled: ${_sparse_ops}")
+    target_compile_definitions(infiniops PUBLIC INFINI_OPS_HAS_SPARSE=1)
+    target_sources(infiniops PRIVATE sparse_tensor.cc)
+    if(WITH_METAX)
+        target_include_directories(infiniops SYSTEM PUBLIC
+            "$<BUILD_INTERFACE:${MACA_PATH}/include/mcr>"
+            "$<BUILD_INTERFACE:${MACA_PATH}/include/mcsparse>")
+        target_link_libraries(infiniops PUBLIC "${MACA_SPARSE_LIB}")
+    endif()
+    list(APPEND MLU_COMPILE_OPTS -DINFINI_OPS_HAS_SPARSE=1)
+else()
+    set(_sparse_generator_args "")
+endif()
+
+if(WITH_CAMBRICON AND CNCC_COMPILER)
+    foreach(src ${CAMBRICON_MLU_SOURCES})
+        compile_mlu_file(${src})
+    endforeach()
+    get_directory_property(CAMBRICON_OBJECT_FILES CAMBRICON_OBJECTS)
+    if(CAMBRICON_OBJECT_FILES)
+        target_sources(infiniops PRIVATE ${CAMBRICON_OBJECT_FILES})
+    endif()
+endif()
+
 find_package(Python COMPONENTS Interpreter REQUIRED)
 execute_process(
     COMMAND ${Python_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/scripts/generate_public_operator_header.py
         --source ${CMAKE_CURRENT_SOURCE_DIR}/operator.h
         --output ${PROJECT_SOURCE_DIR}/generated/include/operator.h
+        ${_sparse_generator_args}
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     RESULT_VARIABLE public_operator_header_result
 )
@@ -1996,7 +2033,12 @@ file(GLOB INFINI_OPS_PUBLIC_CORE_HEADERS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*.h")
 list(REMOVE_ITEM INFINI_OPS_PUBLIC_CORE_HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/operator.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sparse_pybind.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/host_range_profiler.h")
+if(_sparse_ops)
+    list(REMOVE_ITEM INFINI_OPS_PUBLIC_CORE_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/tensor.h")
+    list(APPEND INFINI_OPS_PUBLIC_CORE_HEADERS "${PROJECT_SOURCE_DIR}/generated/include/tensor.h")
+endif()
 
 install(FILES
     ${PROJECT_SOURCE_DIR}/generated/include/operator.h
@@ -2006,12 +2048,12 @@ install(FILES
 
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/base/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/base
-    FILES_MATCHING PATTERN "*.h"
+    FILES_MATCHING PATTERN "*.h" ${_sparse_base_excludes}
 )
 
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/common/
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/common
-    FILES_MATCHING PATTERN "*.h"
+    FILES_MATCHING PATTERN "*.h" PATTERN "spblas_vector.h" EXCLUDE
 )
 
 if(EXISTS ${PROJECT_SOURCE_DIR}/generated/base)

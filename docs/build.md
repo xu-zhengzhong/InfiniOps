@@ -27,9 +27,20 @@ entry is `python -m pip install` with CMake options passed through
 | `GENERATE_PYTHON_BINDINGS` | Generate Python bindings. | `OFF` in raw CMake, `ON` in `pyproject.toml` |
 | `INFINI_OPS_BUILD_DOCS` | Enable the Doxygen documentation target. | `OFF` |
 | `INFINI_RT_ROOT` | InfiniRT install prefix containing `include/` and `lib/`. | `$INFINI_RT_ROOT` |
+| `INFINI_OPS_ENABLE_SPARSE` | Enable native sparse operators on MetaX or Cambricon (`AUTO`, `ON`, `OFF`). | `AUTO` |
 | `INFINI_OPS_SMOKE_BUILD` | Build only the smoke-test operator subset. | `OFF` |
 | `INFINI_OPS_OPS` | Comma- or semicolon-separated operator allowlist, or a path to an `ops.json` implementation selection. | empty |
 | `INFINI_OPS_TORCH_OPS` | Comma- or semicolon-separated ATen operator allowlist. | empty |
+
+Sparse operators require an InfiniRT installation with `SparseTensorView`
+for the selected backend and either mcSPARSE (MetaX) or `cncc` (Cambricon).
+`AUTO` reports missing dependencies and keeps the regular build available.
+`ON` requires those dependencies during configuration. `OFF` excludes the
+sparse providers and bindings. Explicitly selecting a disabled sparse
+operator is an error. The smoke allowlist is unchanged. For a dedicated
+build use `-DINFINI_OPS_ENABLE_SPARSE=ON` and
+`-DINFINI_OPS_OPS=spblas_gather,spblas_scatter`.
+See [sparse vector operators](sparse-tensor/vector-ops.md).
 
 An `ops.json` file selects operators and implementation slots with a top-level
 operator mapping:

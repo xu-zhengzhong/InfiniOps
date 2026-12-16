@@ -223,7 +223,7 @@ class _ParsedFunction:
 
 
 class _OperatorExtractor:
-    def __call__(self, op_name):
+    def __call__(self, op_name, *, enable_sparse=False):
         if clang is None:
             return _parse_operator_header(op_name)
 
@@ -241,6 +241,9 @@ class _OperatorExtractor:
             + _get_infini_rt_include_flags()
             + _get_system_include_flags()
         )
+        if enable_sparse:
+            args += ("-DINFINI_OPS_HAS_SPARSE=1",)
+
         translation_unit = index.parse(str(_find_base_header(op_name)), args=args)
 
         nodes = tuple(type(self)._find(translation_unit.cursor, op_name))
@@ -444,6 +447,48 @@ class _Operator:
             implementation.backend == backend for implementation in self.implementations
         )
 
+    def uses_sparse_tensor(self):
+        return any(
+            _uses_sparse_tensor(node) for node in (*self.constructors, *self.calls)
+        )
+
+
+def _tensor_type(spelling):
+    """Resolve only the supported view types, including libclang spellings."""
+    spelling = " ".join(spelling.split()).removeprefix("const ")
+    spelling = spelling.rstrip("& ").removesuffix(" const").removeprefix("::")
+
+    if spelling in {
+        "Tensor",
+        "infini::ops::Tensor",
+        "TensorView",
+        "infini::rt::TensorView",
+    }:
+        return "Tensor"
+
+    if spelling in {
+        "SparseTensor",
+        "infini::ops::SparseTensor",
+        "SparseTensorView",
+        "infini::rt::SparseTensorView",
+    }:
+        return "SparseTensor"
+
+    return None
+
+
+def _uses_sparse_tensor(node):
+    return any(
+        _tensor_type(arg.type.spelling) == "SparseTensor"
+        for arg in node.get_arguments()
+    )
+
+
+def _is_optional_tensor_type(spelling):
+    spelling = "".join(spelling.split()).removeprefix("const").removesuffix("&")
+    match = re.fullmatch(r"std::optional<(.+)>", spelling)
+    return bool(match and _tensor_type(match.group(1)) == "Tensor")
+
 
 def _parameter_type_signature(node):
     return tuple(
@@ -478,7 +523,7 @@ def _find_optional_non_tensor_params(op_name):
     return {
         name
         for cpp_type, name in re.findall(r"std::optional<([^>]+)>\s+(\w+)", source)
-        if "Tensor" not in cpp_type
+        if _tensor_type(cpp_type) != "Tensor"
     }
 
 
@@ -508,17 +553,15 @@ def _vector_tensor_kind(arg, vector_params, optional_vector_params):
     spelling = "".join(arg.type.spelling.split())
     spelling = spelling.removeprefix("const").removesuffix("&")
 
-    if (
-        spelling.startswith("std::vector<")
-        and "std::optional<" in spelling
-        and ("Tensor" in spelling or "TensorView" in spelling)
-    ):
+    match = re.fullmatch(r"std::vector<(.+)>", spelling)
+    if match and _is_optional_tensor_type(match.group(1)):
         return "optional"
 
-    if spelling.startswith("std::vector<") and (
-        "Tensor" in spelling or "TensorView" in spelling
-    ):
+    if match and _tensor_type(match.group(1)) == "Tensor":
         return "vector"
+
+    if spelling != "int":
+        return None
 
     if arg.spelling in optional_vector_params:
         return "optional"
@@ -658,7 +701,7 @@ def _generate_pybind11(operator):
             return False
 
         if "std::optional" in spelling:
-            return "Tensor" in spelling
+            return _is_optional_tensor_type(spelling)
 
         if arg.spelling in optional_non_tensor_params:
             return False
@@ -711,13 +754,10 @@ def _generate_pybind11(operator):
                 )
             elif _is_vector_int64(arg):
                 parts.append(f"const std::vector<int64_t> {arg.spelling}")
-            elif _is_data_type(arg):
+            elif _is_data_type(arg) or _tensor_type(arg.type.spelling):
                 parts.append(f"py::object {arg.spelling}")
             else:
-                param = arg.type.spelling.replace("const Tensor", "py::object").replace(
-                    "Tensor", "py::object"
-                )
-                parts.append(f"{param} {arg.spelling}")
+                parts.append(f"{arg.type.spelling} {arg.spelling}")
 
         return ", ".join(parts)
 
@@ -741,8 +781,8 @@ def _generate_pybind11(operator):
                 args.append(f"OptionalTensorFromPybind11Handle({arg.spelling})")
             elif _is_vector_tensor(arg):
                 args.append(f"VectorTensorFromPybind11Handle({arg.spelling})")
-            elif "Tensor" in arg.type.spelling:
-                args.append(f"TensorFromPybind11Handle({arg.spelling})")
+            elif _tensor_type(arg.type.spelling):
+                args.append(_tensor_conversion_expr(arg))
             elif _is_data_type(arg):
                 args.append(f"DataTypeFromPybind11Handle({arg.spelling})")
             else:
@@ -762,7 +802,7 @@ def _generate_pybind11(operator):
                 continue
             if _is_vector_tensor(arg):
                 return arg
-            if "Tensor" in arg.type.spelling:
+            if _tensor_type(arg.type.spelling):
                 return arg
         return None
 
@@ -776,6 +816,10 @@ def _generate_pybind11(operator):
     def _tensor_conversion_expr(arg):
         if _is_vector_tensor(arg):
             return f"VectorTensorFromPybind11Handle({arg.spelling})"
+        if _tensor_type(arg.type.spelling) == "SparseTensor":
+            return f"SparseTensorFromPybind11Handle({arg.spelling})"
+        if operator.uses_sparse_tensor():
+            return f"SparseOperandFromPybind11Handle({arg.spelling})"
         return f"TensorFromPybind11Handle({arg.spelling})"
 
     def _default_impl_index_expr(node, converted_first_tensor_name=None):
@@ -824,19 +868,72 @@ def _generate_pybind11(operator):
 
         return ", ".join(parts)
 
+    def _sparse_arguments(node, method):
+        setup = []
+        arguments = []
+        first = None
+
+        for arg in node.get_arguments():
+            if arg.spelling == "stream":
+                continue
+
+            if _tensor_type(arg.type.spelling):
+                name = _unique_local_name(node, "converted_" + arg.spelling)
+                setup.append(f"auto {name}{{{_tensor_conversion_expr(arg)}}};")
+                arguments.append(name)
+                if first is None:
+                    first = name
+            else:
+                arguments.append(arg.spelling)
+
+        arguments = ", ".join(arguments)
+        setup.extend(
+            [
+                f"ValidateSparseInstance(op, {arguments});"
+                if method
+                else f"ValidateSparseCall({arguments});",
+                "Handle handle;",
+                "handle.set_stream(reinterpret_cast<void*>(",
+                f"    stream ? *stream : CurrentSparseStream({first}.device())));",
+            ]
+        )
+        return "\n".join(setup), arguments, first
+
     def _generate_call(op_name, call, method=True, supports_triton_config=False):
         call_params = _generate_params(call)
         call_args = _generate_arguments(call)
+        sparse = _uses_sparse_tensor(call)
+        stream_type = "std::uintptr_t"
+        stream_default = "0"
+
+        if sparse:
+            stream_type = "std::optional<std::uintptr_t>"
+            stream_default = "py::none()"
+            setup, call_args, first_name = _sparse_arguments(call, method)
+
+            if method:
+                return f"""      .def("__call__", [](Self& op, {call_params}, {stream_type} stream) {{
+{textwrap.indent(setup, "        ")}
+        return generated_dispatch::Invoke{symbol_name}(op, handle, {call_args});
+      }}, {_generate_py_args(call)}, py::kw_only(), py::arg("stream") = {stream_default})"""
 
         if not method:
             first_tensor_arg = _first_tensor_arg(call)
             converted_first_tensor_name = None
-            first_tensor_conversion = ""
-            if first_tensor_arg is not None:
+            setup_code = (
+                "    Handle handle;\n"
+                "    if (stream) {\n"
+                "      handle.set_stream(reinterpret_cast<void*>(stream));\n"
+                "    }\n"
+            )
+            if sparse:
+                setup_code = textwrap.indent(setup, "    ") + "\n"
+                converted_first_tensor_name = first_name
+            elif first_tensor_arg is not None:
                 converted_first_tensor_name = _unique_local_name(
                     call, "converted_first_tensor"
                 )
-                first_tensor_conversion = (
+                setup_code += (
                     f"    auto {converted_first_tensor_name}"
                     f"{{{_tensor_conversion_expr(first_tensor_arg)}}};\n"
                 )
@@ -862,7 +959,7 @@ def _generate_pybind11(operator):
                 extra_pybind = ', py::arg("config") = py::none()'
 
             params = (
-                f"{call_params}, std::uintptr_t stream, "
+                f"{call_params}, {stream_type} stream, "
                 f"std::optional<std::size_t> implementation_index{extra_params}"
                 if call_params
                 else f"std::uintptr_t stream, std::optional<std::size_t> implementation_index{extra_params}"
@@ -888,11 +985,7 @@ def _generate_pybind11(operator):
                 f'  m.def("{op_name}", []({params}) {{\n'
                 f"    [[maybe_unused]] HostRangeScope host_range_binding_body{{\n"
                 f"        HostRangeLayer::kBindingBody}};\n"
-                f"    Handle handle;\n"
-                f"    if (stream) {{\n"
-                f"      handle.set_stream(reinterpret_cast<void*>(stream));\n"
-                f"    }}\n"
-                f"{first_tensor_conversion}"
+                f"{setup_code}"
                 f"    Config config;\n"
                 f"    if (implementation_index.has_value()) {{\n"
                 f"      config.set_implementation_index(*implementation_index);\n"
@@ -902,7 +995,7 @@ def _generate_pybind11(operator):
                 f"    }}\n"
                 f"{extra_config_init}"
                 f"{dispatch}\n"
-                f'  }}, {py_args_str}py::kw_only(), py::arg("stream") = 0, py::arg("implementation_index") = py::none(){extra_pybind});'
+                f'  }}, {py_args_str}py::kw_only(), py::arg("stream") = {stream_default}, py::arg("implementation_index") = py::none(){extra_pybind});'
             )
 
         # The first lambda parameter is conventionally named `self`, but
@@ -938,7 +1031,7 @@ def _generate_pybind11(operator):
             if (
                 _is_optional_tensor(arg)
                 or _is_vector_tensor(arg)
-                or "Tensor" in arg.type.spelling
+                or _tensor_type(arg.type.spelling)
             ):
                 object_like += 1
 
@@ -970,6 +1063,9 @@ def _generate_pybind11(operator):
     triton_config_include = (
         '\n#include "triton/jit/pybind11_config.h"' if any(configurable_calls) else ""
     )
+    sparse_include = (
+        '\n#include "sparse_pybind.h"' if operator.uses_sparse_tensor() else ""
+    )
 
     return f"""#ifndef INFINI_OPS_BINDINGS_{op_name.upper()}_H_
 #define INFINI_OPS_BINDINGS_{op_name.upper()}_H_
@@ -983,7 +1079,7 @@ def _generate_pybind11(operator):
 #include "generated/bindings/generated_dispatch.h"
 #include "handle.h"
 #include "host_range_profiler.h"
-#include "pybind11_utils.h"
+#include "pybind11_utils.h"{sparse_include}
 #include "tuning.h"{triton_config_include}
 
 namespace py = pybind11;
@@ -1019,6 +1115,9 @@ void Bind{symbol_name}(py::module& m) {{
 
 
 def _generate_legacy_c(operator, paths):
+    if operator.uses_sparse_tensor():
+        return None, None
+
     op_type = _op_cpp_type(operator.name)
     symbol_name = _op_symbol_name(operator.name)
 
@@ -1173,10 +1272,11 @@ __C __export {_generate_destroy_func_decl(operator)};
             return inner
 
         def _handle_tensor(spelling):
-            if call:
-                return spelling.replace("Tensor", "void *")
-
-            return spelling.replace("Tensor", "infiniopTensorDescriptor_t")
+            return re.sub(
+                r"\bTensor\b",
+                "void *" if call else "infiniopTensorDescriptor_t",
+                spelling,
+            )
 
         def _handle_std_optional(spelling):
             return _unwrap_std_optional(spelling)
@@ -1200,7 +1300,7 @@ __C __export {_generate_destroy_func_decl(operator)};
             if _is_data_type_spelling(arg.type.spelling)
             else (
                 _generate_tensor_caster(arg.spelling, is_data=is_data)
-                if "Tensor" in arg.type.spelling
+                if re.search(r"\bTensor\b", arg.type.spelling)
                 else arg.spelling
             )
             for arg in node.get_arguments()
@@ -1243,7 +1343,7 @@ def _generate_generated_dispatch_entries(operator):
             return False
 
         if "std::optional" in spelling:
-            return "Tensor" in spelling
+            return _is_optional_tensor_type(spelling)
 
         if arg.spelling in optional_non_tensor_params:
             return False
@@ -1274,13 +1374,16 @@ def _generate_generated_dispatch_entries(operator):
         if arg.spelling in optional_non_tensor_params:
             return False
 
-        if "Tensor" in arg.type.spelling or "TensorView" in arg.type.spelling:
+        if _tensor_type(arg.type.spelling) == "Tensor":
             return True
 
         if _is_known_non_tensor_type(arg.type.spelling):
             return False
 
-        return arg.spelling in tensor_params
+        return (
+            _strip_top_level_const(arg.type.spelling) == "int"
+            and arg.spelling in tensor_params
+        )
 
     def _generate_params(node):
         parts = []
@@ -1299,6 +1402,8 @@ def _generate_generated_dispatch_entries(operator):
                 parts.append(f"std::optional<std::vector<int64_t>> {arg.spelling}")
             elif _is_vector_int64(arg):
                 parts.append(f"std::vector<int64_t> {arg.spelling}")
+            elif _tensor_type(arg.type.spelling) == "SparseTensor":
+                parts.append(f"SparseTensor {arg.spelling}")
             elif _is_tensor(arg):
                 parts.append(f"Tensor {arg.spelling}")
             else:
@@ -1384,13 +1489,17 @@ void ClearCacheFor{symbol_name}() {{
             continue
 
         emitted_call_params.add(params)
-        declarations.append(
-            f"void Invoke{symbol_name}(const "
-            f"{_append_optional_params(f'{op_type}& op', params)});"
-        )
+        if _uses_sparse_tensor(call):
+            invoke_params = f"{op_type}& op, const Handle& handle, {params}"
+            invoke = f"static_cast<Operator<{op_type}>&>(op)(handle, {args})"
+        else:
+            invoke_params = _append_optional_params(f"const {op_type}& op", params)
+            invoke = f"static_cast<const Operator<{op_type}>&>(op)({args})"
+
+        declarations.append(f"void Invoke{symbol_name}({invoke_params});")
         definitions.append(
-            f"""void Invoke{symbol_name}(const {_append_optional_params(f"{op_type}& op", params)}) {{
-  return static_cast<const Operator<{op_type}>&>(op)({args});
+            f"""void Invoke{symbol_name}({invoke_params}) {{
+  return {invoke};
 }}"""
         )
 
@@ -1499,7 +1608,7 @@ def _strip_top_level_const(type_spelling):
 def _is_known_non_tensor_type(type_spelling):
     type_spelling = _strip_top_level_const(type_spelling)
 
-    if "Tensor" in type_spelling or "TensorView" in type_spelling:
+    if _tensor_type(type_spelling) or _is_optional_tensor_type(type_spelling):
         return False
 
     if type_spelling in {
@@ -1542,7 +1651,7 @@ def _generate_operator_call_instantiation_entries(operator):
             return False
 
         if "std::optional" in spelling:
-            return "Tensor" in spelling or "TensorView" in spelling
+            return _is_optional_tensor_type(spelling)
 
         if arg.spelling in optional_non_tensor_params:
             return False
@@ -1576,15 +1685,21 @@ def _generate_operator_call_instantiation_entries(operator):
         if arg.spelling in optional_non_tensor_params:
             return False
 
-        if "Tensor" in arg.type.spelling or "TensorView" in arg.type.spelling:
+        if _tensor_type(arg.type.spelling) == "Tensor":
             return True
 
         if _is_known_non_tensor_type(arg.type.spelling):
             return False
 
-        return arg.spelling in tensor_params
+        return (
+            _strip_top_level_const(arg.type.spelling) == "int"
+            and arg.spelling in tensor_params
+        )
 
     def _normalized_type(arg):
+        if _tensor_type(arg.type.spelling) == "SparseTensor":
+            return "SparseTensor"
+
         if _is_optional_vector_tensor(arg):
             return "std::vector<std::optional<Tensor>>"
 
@@ -2013,6 +2128,15 @@ def _select_ops_from_config(ops, config, config_path):
     return selected
 
 
+def _requires_sparse(base_header):
+    if not base_header.is_file() or not re.search(
+        r"\b(?:SparseTensor|SparseTensorView)\b", base_header.read_text()
+    ):
+        return False
+
+    return _parse_operator_header(base_header.stem).uses_sparse_tensor()
+
+
 def _get_all_ops(
     devices,
     with_torch=False,
@@ -2021,6 +2145,7 @@ def _get_all_ops(
     with_triton=False,
     with_native_flash=False,
     with_native_w4=False,
+    enable_sparse=False,
 ):
     scan_dirs = set(devices)
 
@@ -2099,17 +2224,20 @@ def _get_all_ops(
             if not implementations:
                 continue
 
+            if not enable_sparse and _requires_sparse(file_path):
+                continue
+
             ops[op_name] = implementations
 
     return ops
 
 
-def _generate_op_artifacts(item):
+def _generate_op_artifacts(item, *, enable_sparse=False):
     op_name, implementations = item
     implementations = tuple(implementations)
     impl_paths = [implementation.path for implementation in implementations]
     extractor = _OperatorExtractor()
-    parsed_operator = extractor(op_name)
+    parsed_operator = extractor(op_name, enable_sparse=enable_sparse)
     operator = _Operator(
         parsed_operator.name,
         parsed_operator.constructors,
@@ -2131,6 +2259,7 @@ def _generate_op_artifacts(item):
         "header_name": header_name,
         "bind_func_name": f"Bind{_op_symbol_name(op_name)}",
         "public_api": _generates_public_api(op_name),
+        "uses_sparse": operator.uses_sparse_tensor(),
         "pybind11": _generate_pybind11(operator),
         "binding_source": _generate_binding_source(op_name),
         "legacy_c_source": legacy_c_source,
@@ -2161,7 +2290,9 @@ def _use_monolithic_bindings():
     return value.upper() in {"1", "ON", "TRUE"}
 
 
-def _generate_ops_module_source(bind_func_names, op_includes=(), monolithic=False):
+def _generate_ops_module_source(
+    bind_func_names, op_includes=(), monolithic=False, *, enable_sparse=False
+):
     bind_func_names = list(bind_func_names)
     bind_func_calls = "\n".join(
         f"{bind_func_name}(m);" for bind_func_name in bind_func_names
@@ -2214,6 +2345,10 @@ void BindHostRangeProfileControls(pybind11::module& m) {
 
     module_calls = """TuningManager::Instance().InitializeFromEnvironment();
 BindHostRangeProfileControls(m);"""
+    if enable_sparse:
+        pre_namespace = '#include "sparse_pybind.h"\n' + pre_namespace
+        module_calls += "\nBindSparseTensor(m);"
+
     if bind_func_calls:
         module_calls = f"{module_calls}\n{bind_func_calls}"
 
@@ -2260,6 +2395,11 @@ if __name__ == "__main__":
         help="Devices to use. Please pick from `cpu`, `nvidia`, `cambricon`, `ascend`, `metax`, `mars`, `moore`, `iluvatar`, `hygon`, and `thead`. (default: `cpu`)",
     )
 
+    parser.add_argument(
+        "--enable-sparse",
+        action="store_true",
+        help="Include operators with sparse tensor parameters.",
+    )
     parser.add_argument(
         "--with-torch",
         action="store_true",
@@ -2315,6 +2455,23 @@ if __name__ == "__main__":
         directory.mkdir(parents=True, exist_ok=True)
 
     config_path = args.ops_config
+    config = ops_config.load_ops_config(config_path) if config_path is not None else {}
+    op_allowlist = _normalize_op_allowlist(args.ops)
+
+    for name in set(op_allowlist).union(config):
+        base_header = _BASE_DIR / f"{name}.h"
+        if base_header.resolve().parent != _BASE_DIR.resolve():
+            continue
+
+        if _requires_sparse(base_header):
+            if not args.enable_sparse:
+                raise ValueError(f"operator {name!r} requires --enable-sparse")
+
+            if config.get(name, {}).get("public_api_only"):
+                raise ValueError(
+                    f"operator {name!r} requires an active sparse provider"
+                )
+
     ops = _get_all_ops(
         args.devices,
         with_torch=args.with_torch,
@@ -2323,27 +2480,30 @@ if __name__ == "__main__":
         with_triton=args.with_triton,
         with_native_flash=args.with_native_flash,
         with_native_w4=args.with_native_w4,
+        enable_sparse=args.enable_sparse,
     )
 
     if config_path is not None:
-        config = ops_config.load_ops_config(config_path)
         ops = _select_ops_from_config(ops, config, config_path)
 
     ops = _filter_ops(
         ops,
-        _normalize_op_allowlist(args.ops),
+        op_allowlist,
         strict=args.strict_ops,
     )
 
     bind_func_names = []
 
     jobs = _wrapper_gen_jobs(args.with_torch)
+    generate = functools.partial(
+        _generate_op_artifacts, enable_sparse=args.enable_sparse
+    )
 
     if jobs == 1:
-        artifacts = [_generate_op_artifacts(item) for item in ops.items()]
+        artifacts = [generate(item) for item in ops.items()]
     else:
         with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as executor:
-            artifacts = list(executor.map(_generate_op_artifacts, ops.items()))
+            artifacts = list(executor.map(generate, ops.items()))
 
     op_names = [artifact["op_name"] for artifact in artifacts]
     expected_binding_files: set[pathlib.Path] = set()
@@ -2380,14 +2540,15 @@ if __name__ == "__main__":
                 _write_text_if_changed(binding_source_path, artifact["binding_source"])
                 expected_binding_files.add(binding_source_path)
 
-            source_path.mkdir(exist_ok=True)
-            legacy_source_path = _GENERATED_SRC_DIR / op_name / "operator.cc"
-            _write_text_if_changed(legacy_source_path, artifact["legacy_c_source"])
-            expected_generated_src_files.add(legacy_source_path)
+            if artifact["legacy_c_source"] is not None:
+                source_path.mkdir(exist_ok=True)
+                legacy_source_path = _GENERATED_SRC_DIR / op_name / "operator.cc"
+                _write_text_if_changed(legacy_source_path, artifact["legacy_c_source"])
+                expected_generated_src_files.add(legacy_source_path)
 
-            include_path = _INCLUDE_DIR / header_name
-            _write_text_if_changed(include_path, artifact["legacy_c_header"])
-            expected_include_files.add(include_path)
+                include_path = _INCLUDE_DIR / header_name
+                _write_text_if_changed(include_path, artifact["legacy_c_header"])
+                expected_include_files.add(include_path)
 
             bind_func_names.append(bind_func_name)
 
@@ -2461,6 +2622,7 @@ if __name__ == "__main__":
         bind_func_names,
         op_includes=op_includes,
         monolithic=use_monolithic_bindings,
+        enable_sparse=any(artifact["uses_sparse"] for artifact in artifacts),
     )
 
     ops_source_path = _BINDINGS_DIR / "ops.cc"

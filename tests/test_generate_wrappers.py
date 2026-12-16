@@ -1,6 +1,8 @@
 import importlib.util
+import os
 import pathlib
 import re
+import subprocess
 import sys
 
 import pytest
@@ -49,6 +51,116 @@ def test_temporary_nz_matmul_operators_are_cpp_only():
     assert not module._generates_public_api("matmul_weight_nz")
     assert not module._generates_public_api("trans_matmul_weight_nz")
     assert module._generates_public_api("matmul")
+
+
+@pytest.mark.parametrize(
+    "name, first, second, types",
+    [
+        ("spblas_gather", "y", "x", "Tensor, SparseTensor"),
+        ("spblas_scatter", "x", "y", "SparseTensor, Tensor"),
+    ],
+)
+def test_sparse_tensor_bindings_preserve_dispatch_types(
+    name, first, second, types, monkeypatch
+):
+    module = _load_generator_module()
+    # The smoke suite can run against an older runtime without sparse headers.
+    monkeypatch.setattr(module, "clang", None)
+    artifact = module._generate_op_artifacts((name, ()), enable_sparse=True)
+    binding = artifact["pybind11"]
+    arguments = f"converted_{first}, converted_{second}"
+    symbol = module._op_symbol_name(name)
+    header = "\n".join(artifact["call_instantiation_declarations"])
+    dispatch = "\n".join(artifact["dispatch_definitions"])
+
+    assert artifact["legacy_c_source"] is artifact["legacy_c_header"] is None
+    assert f"Call<{types}>" in header
+    assert f"Make<const {types.split(', ')[1]}&>" in header
+    assert f"CanMake<{types.split(', ')[1]}>" in header
+    assert f"::infini::ops::{symbol}" in dispatch
+    assert "SparseTensor x" in dispatch
+    assert f"(op)(handle, {first}, {second})" in dispatch
+    assert f'm.def("{name}", [](py::object {first}, py::object {second},' in binding
+    assert binding.count("SparseTensorFromPybind11Handle(x)") == 3
+    assert binding.count("SparseOperandFromPybind11Handle(y)") == 3
+    assert (
+        binding.count(
+            f"stream ? *stream : CurrentSparseStream(converted_{first}.device())"
+        )
+        == 2
+    )
+    assert f"ValidateSparseCall({arguments});" in binding
+    assert f"ValidateSparseInstance(op, {arguments});" in binding
+    assert (
+        f"DefaultImplementationIndexFor{symbol}(converted_{first}.device().type())"
+        in binding
+    )
+
+
+def test_tensor_type_classification_uses_exact_view_types():
+    module = _load_generator_module()
+    assert (
+        module._tensor_type("const ::infini::rt::SparseTensorView &") == "SparseTensor"
+    )
+    assert module._tensor_type("infini::ops::SparseTensor") == "SparseTensor"
+    assert module._tensor_type("const infini::rt::TensorView&") == "Tensor"
+
+    for spelling in ("TensorMetadata", "SparseTensorPlan", "other::SparseTensor"):
+        assert module._tensor_type(spelling) is None
+
+
+def test_sparse_selection_and_stale_output_cleanup(tmp_path):
+    module = _load_generator_module()
+    base = tmp_path / "src/base"
+    native = tmp_path / "src/native/metax"
+    base.mkdir(parents=True)
+    native.mkdir(parents=True)
+    (base / "indexed_read.h").write_text(
+        """
+class IndexedRead {
+ public:
+  IndexedRead(const Tensor input, SparseTensor out);
+  virtual void operator()(const Tensor input, SparseTensor out) const = 0;
+};
+"""
+    )
+    (native / "kernel.h").write_text(
+        "class Operator<IndexedRead, Device::Type::kMetax, 0> {};"
+    )
+
+    def generate(*args):
+        return subprocess.run(
+            [sys.executable, "-S", module.__file__, "--devices", "metax", *args],
+            cwd=tmp_path,
+            env={**os.environ, "INFINI_OPS_WRAPPER_GEN_JOBS": "1"},
+            capture_output=True,
+            text=True,
+        )
+
+    bindings = tmp_path / "generated/bindings"
+    module_source = bindings / "ops.cc"
+    enabled = generate("--enable-sparse")
+    assert enabled.returncode == 0, enabled.stderr
+    assert (bindings / "indexed_read.h").is_file()
+    assert module_source.read_text().count("BindSparseTensor(m);") == 1
+    assert not (tmp_path / "generated/include/indexed_read.h").exists()
+    assert not (tmp_path / "generated/src/indexed_read/operator.cc").exists()
+
+    disabled = generate()
+    assert disabled.returncode == 0, disabled.stderr
+    assert not (bindings / "indexed_read.h").exists()
+    assert "BindSparseTensor" not in module_source.read_text()
+    assert "sparse_pybind.h" not in module_source.read_text()
+
+    explicit = generate("--ops", "indexed_read")
+    assert explicit.returncode != 0
+    assert "requires --enable-sparse" in explicit.stderr
+
+    config = tmp_path / "ops.json"
+    config.write_text('{"indexed_read": {"public_api_only": true}}')
+    selected = generate("--ops-config", str(config))
+    assert selected.returncode != 0
+    assert "requires --enable-sparse" in selected.stderr
 
 
 def test_generated_dispatch_keeps_scalar_and_optional_tensor_overloads_distinct(
