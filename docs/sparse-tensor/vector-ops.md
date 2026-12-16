@@ -28,3 +28,22 @@ any input. No external workspace is required. Calls with zero stored
 entries leave the buffers unchanged. Python uses the tensor device's current
 stream unless an explicit raw `stream=` handle is supplied. Use a C++
 `Handle` to select a non-default stream. Graph capture is unsupported.
+
+## Gather
+
+`SpblasGather::Call(y, x)` implements `mcsparseGather`. It overwrites only
+`x.values[i]` with `y[x.indices[0, i]]`.
+
+```python
+import torch
+import infini.ops as ops
+
+device = "cuda"  # Use "mlu" on Cambricon.
+y = torch.tensor([2., -3., 4., 5., -6., 7.], device=device)
+indices = torch.tensor([[0, 2, 5]], dtype=torch.int32, device=device)
+values = torch.tensor([3., 0., -2.], device=device)
+x = ops.sparse_coo_tensor(indices, values, size=(6,))
+assert ops.check_sparse_tensor_invariants(x)
+ops.spblas_gather(y, x, implementation_index=0)
+assert values.tolist() == [2., 4., 7.]
+```
