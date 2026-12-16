@@ -47,3 +47,18 @@ assert ops.check_sparse_tensor_invariants(x)
 ops.spblas_gather(y, x, implementation_index=0)
 assert values.tolist() == [2., 4., 7.]
 ```
+
+## Scatter
+
+`SpblasScatter::Call(x, y)` implements `mcsparseScatter`. It overwrites
+`y[x.indices[0, i]]` with `x.values[i]` without accumulation and preserves
+all other entries. Starting with the same device and coordinates as above,
+reinitialize both vectors before running this example.
+
+```python
+y = torch.tensor([2., -3., 4., 5., -6., 7.], device=device)
+values = torch.tensor([3., 0., -2.], device=device)
+x = ops.sparse_coo_tensor(indices, values, size=(6,))
+ops.spblas_scatter(x, y, implementation_index=0)
+assert y.tolist() == [3., -3., 0., 5., -6., -2.]
+```

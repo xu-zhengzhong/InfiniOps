@@ -1,0 +1,40 @@
+#include <bang.h>
+
+#include "kernel.h"
+#include "native/cambricon/kernel_utils.h"
+
+namespace infini::ops {
+namespace {
+
+__mlu_global__ void SpblasScatterKernel(const std::int32_t* indices,
+                                        const std::uint32_t* values,
+                                        std::uint32_t* dense, std::size_t size,
+                                        std::size_t nnz) {
+  constexpr auto kTile = cambricon::kSpblasVectorTile;
+  __nram__ std::int32_t coordinates[kTile];
+  __nram__ std::uint32_t data[kTile];
+  const auto range = cambricon::kernel_utils::GetTaskRange(nnz);
+  for (auto begin = range.begin; begin < range.end; begin += kTile) {
+    const auto count = range.end - begin < kTile ? range.end - begin : kTile;
+    __memcpy(coordinates, indices + begin, count * sizeof(std::int32_t),
+             GDRAM2NRAM);
+    __memcpy(data, values + begin, count * sizeof(std::uint32_t), GDRAM2NRAM);
+    // Canonical COO coordinates are unique, so no two tasks write one entry.
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto index = static_cast<std::size_t>(coordinates[i]);
+      if (index < size) dense[index] = data[i];
+    }
+  }
+}
+
+}  // namespace
+
+void LaunchSpblasScatter(cnrtDim3_t grid, cnrtQueue_t queue,
+                         const std::int32_t* indices, const void* values,
+                         void* dense, std::size_t size, std::size_t nnz) {
+  SpblasScatterKernel<<<grid, cnrtFuncTypeBlock, queue>>>(
+      indices, static_cast<const std::uint32_t*>(values),
+      static_cast<std::uint32_t*>(dense), size, nnz);
+}
+
+}  // namespace infini::ops
