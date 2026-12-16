@@ -74,6 +74,22 @@ struct TuningSignature {
     tensors.push_back({shape_vec, t.dtype()});
   }
 
+#ifdef INFINI_OPS_HAS_SPARSE
+  void Absorb(const SparseTensor& t) {
+    const auto shape = t.shape();
+    tensors.push_back({{shape.begin(), shape.end()}, t.dtype()});
+    Absorb(t.layout());
+    Absorb(t.nnz());
+    Absorb(t.device().index());
+    detail::VisitSparseComponents(t, [this](const Tensor& part) {
+      Absorb(part);
+      for (auto stride : part.strides()) {
+        Absorb(stride);
+      }
+    });
+  }
+#endif
+
   void Absorb(const std::optional<Tensor>& t) {
     if (t.has_value()) {
       Absorb(*t);

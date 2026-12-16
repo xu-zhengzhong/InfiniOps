@@ -77,6 +77,22 @@ struct CacheKey {
 
   std::size_t scalar_hash;
 
+#ifdef INFINI_OPS_HAS_SPARSE
+  struct SparseMetadata {
+    std::size_t first_component;
+    SparseLayout layout;
+    std::vector<std::size_t> shape;
+    std::size_t nnz;
+
+    bool operator==(const SparseMetadata& other) const {
+      return first_component == other.first_component &&
+             layout == other.layout && shape == other.shape && nnz == other.nnz;
+    }
+  };
+
+  std::vector<SparseMetadata> sparse_tensors;
+#endif
+
   template <typename... Args>
   static CacheKey Build(const Args&... args) {
     CacheKey key;
@@ -91,6 +107,19 @@ struct CacheKey {
     HashCombine(hash, t);
     tensors.push_back(t);
   }
+
+#ifdef INFINI_OPS_HAS_SPARSE
+  void Absorb(const SparseTensor& t) {
+    const auto shape = t.shape();
+    sparse_tensors.push_back(
+        {tensors.size(), t.layout(), {shape.begin(), shape.end()}, t.nnz()});
+    HashCombine(hash, tensors.size());
+    HashCombine(hash, t.layout());
+    HashCombine(hash, sparse_tensors.back().shape);
+    HashCombine(hash, t.nnz());
+    VisitSparseComponents(t, [this](const Tensor& part) { Absorb(part); });
+  }
+#endif
 
   void Absorb(const std::vector<Tensor>& ts) {
     HashCombine(hash, ts.size());
@@ -143,6 +172,10 @@ template <typename First, typename... Rest>
 Device::Type FirstDeviceType(const First& first, const Rest&... rest) {
   if constexpr (std::is_same_v<std::decay_t<First>, Tensor>) {
     return first.device().type();
+#ifdef INFINI_OPS_HAS_SPARSE
+  } else if constexpr (std::is_same_v<std::decay_t<First>, SparseTensor>) {
+    return first.device().type();
+#endif
   } else if constexpr (std::is_same_v<std::decay_t<First>,
                                       std::vector<Tensor>>) {
     return first.empty() ? FirstDeviceType(rest...)
@@ -286,6 +319,25 @@ void TraceOperatorCallDetailed(const CacheKey& key, const Config& config) {
       }
       line += "]}";
     }
+#ifdef INFINI_OPS_HAS_SPARSE
+    if (!key.sparse_tensors.empty()) {
+      line += "], \"sparse_tensors\": [";
+      for (std::size_t i = 0; i < key.sparse_tensors.size(); ++i) {
+        const auto& t = key.sparse_tensors[i];
+        if (i > 0) line += ", ";
+        line += "{\"first_component\": " + std::to_string(t.first_component);
+        line += ", \"layout\": \"";
+        line += t.layout == SparseLayout::kCoo ? "coo" : "csr";
+        line += "\", \"nnz\": " + std::to_string(t.nnz);
+        line += ", \"shape\": [";
+        for (std::size_t d = 0; d < t.shape.size(); ++d) {
+          if (d > 0) line += ",";
+          line += std::to_string(t.shape[d]);
+        }
+        line += "]}";
+      }
+    }
+#endif
     line += "]}\n";
     std::fprintf(stderr, "%s", line.c_str());
   } catch (...) {
@@ -307,6 +359,9 @@ struct std::equal_to<infini::ops::detail::CacheKey> {
   bool operator()(const infini::ops::detail::CacheKey& a,
                   const infini::ops::detail::CacheKey& b) const {
     if (a.scalar_hash != b.scalar_hash) return false;
+#ifdef INFINI_OPS_HAS_SPARSE
+    if (a.sparse_tensors != b.sparse_tensors) return false;
+#endif
     if (a.tensors.size() != b.tensors.size()) return false;
     std::equal_to<infini::ops::Tensor> eq;
     for (std::size_t i = 0; i < a.tensors.size(); ++i) {
@@ -392,19 +447,7 @@ class Operator : public OperatorBase {
   template <typename... Args>
   static std::unique_ptr<Operator> Make(const Config& config,
                                         const Tensor tensor, Args&&... args) {
-    const auto dev_type = tensor.device().type();
-    if (!TuningManager::Instance().IsEnabled() ||
-        !config.needs_implementation_resolution()) {
-      return MakeWithDevice(config, dev_type, tensor,
-                            std::forward<Args>(args)...);
-    }
-
-    auto resolved_config = config.Clone();
-    resolved_config->set_implementation_index(
-        detail::ResolveImplementationIndex<Key>(config, dev_type, tensor,
-                                                args...));
-    return MakeWithDevice(*resolved_config, dev_type, tensor,
-                          std::forward<Args>(args)...);
+    return MakeWithTensor(config, tensor, std::forward<Args>(args)...);
   }
 
   template <typename... Args>
@@ -412,6 +455,22 @@ class Operator : public OperatorBase {
     return Make(ImplicitConfig(tensor.device().type()), tensor,
                 std::as_const(args)...);
   }
+
+#ifdef INFINI_OPS_HAS_SPARSE
+  template <typename... Args>
+  static std::unique_ptr<Operator> Make(const Config& config,
+                                        const SparseTensor tensor,
+                                        Args&&... args) {
+    return MakeWithTensor(config, tensor, std::forward<Args>(args)...);
+  }
+
+  template <typename... Args>
+  static std::unique_ptr<Operator> Make(const SparseTensor tensor,
+                                        Args&&... args) {
+    return Make(ImplicitConfig(tensor.device().type()), tensor,
+                std::as_const(args)...);
+  }
+#endif
 
   template <typename... Args>
   static std::unique_ptr<Operator> Make(const Config& config,
@@ -455,6 +514,15 @@ class Operator : public OperatorBase {
         config, tensor.device().type(), false,
         [](auto, auto, auto, auto&...) {}, tensor, args...);
   }
+
+#ifdef INFINI_OPS_HAS_SPARSE
+  template <typename... Args>
+  static bool CanMake(const Config& config, const SparseTensor tensor,
+                      const Args&... args) {
+    return SelectWithDevice(config, tensor.device().type(), false,
+                            [](auto, auto, auto, auto&...){}, tensor, args...);
+  }
+#endif
 
   template <typename... Args>
   static bool CanMake(const Config& config, const std::vector<Tensor> tensors,
@@ -566,6 +634,13 @@ class Operator : public OperatorBase {
     return Call({}, ImplicitConfig(tensor.device().type()), tensor, args...);
   }
 
+#ifdef INFINI_OPS_HAS_SPARSE
+  template <typename... Args>
+  static void Call(const SparseTensor tensor, const Args&... args) {
+    return Call({}, ImplicitConfig(tensor.device().type()), tensor, args...);
+  }
+#endif
+
   template <
       typename TensorLike, typename... Args,
       typename std::enable_if_t<
@@ -663,6 +738,25 @@ class Operator : public OperatorBase {
     Key::Call(detail::AsCallArg(tensor), detail::AsCallArg(args)...,
               detail::AsCallArg(out));
     return out;
+  }
+
+  template <typename View, typename... Args>
+  static std::unique_ptr<Operator> MakeWithTensor(const Config& config,
+                                                  const View& tensor,
+                                                  Args&&... args) {
+    const auto dev_type = tensor.device().type();
+    if (!TuningManager::Instance().IsEnabled() ||
+        !config.needs_implementation_resolution()) {
+      return MakeWithDevice(config, dev_type, tensor,
+                            std::forward<Args>(args)...);
+    }
+
+    auto resolved_config = config.Clone();
+    resolved_config->set_implementation_index(
+        detail::ResolveImplementationIndex<Key>(config, dev_type, tensor,
+                                                args...));
+    return MakeWithDevice(*resolved_config, dev_type, tensor,
+                          std::forward<Args>(args)...);
   }
 
   template <typename... Args>
