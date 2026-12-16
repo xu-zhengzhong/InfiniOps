@@ -32,6 +32,8 @@ Start with these pages:
 - [Operator API Alignment](operator-api-alignment.md): select an upstream API,
   design canonical signatures, and review names, parameters, overloads, and
   return contracts.
+- [BLAS implementation plan](blas/implementation-plan.md) (Chinese) covers the
+  proposed FP32 interfaces and the MetaX and Cambricon validation stages.
 - [API Reference](api/reference.md): generate the Doxygen C++ API reference.
 - [Adding ATen-backed operators](aten-operators.md): generated and hand-written
   PyTorch ATen backend guidance.
