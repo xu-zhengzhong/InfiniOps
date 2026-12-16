@@ -1,6 +1,6 @@
 # 阶段 1 · Cambricon 接手与回填
 
-**当前状态** 待接手，尚无目标机实测结果。本页由 Cambricon 平台负责人追加记录，阶段负责人收到回填后更新[阶段 1 汇总](stage-1-handoff.md)。原机器因缺 CNRT 配置失败，构建及后续验证未执行。
+**当前状态** 第 1 轮已回填，仍待补验。目标机的 CPU 和 MLU 稀疏分量、安装消费者及稠密兼容性检查通过。完整 CTest 中的图测试失败，InfiniOps smoke 在收集阶段中断。原机器因缺 CNRT 配置失败，构建及后续验证未执行，原记录保留在[阶段 1 汇总](stage-1-handoff.md)。阶段负责人收到回填后更新汇总。
 
 **任务边界** 只补 CPU + Cambricon Release 的 InfiniRT 验证及既有 InfiniOps smoke。遵守两仓贡献规范和[实施方案](implementation-plan.md)第 4–6 节。可先解决目标机环境问题。若发现阶段 1 范围内的 InfiniRT 缺陷，保留原提交上的最小复现，另开修复分支，按新提交复验并回传。涉及契约或范围的决定先确认。不修改 InfiniOps 框架、测试预期或算子，不处理[阶段 0 的 MetaX 问题](stage-0-handoff.md)，不启动阶段 2。
 
@@ -13,7 +13,7 @@
 | InfiniOps `OPS_REV` | `a95428fa225de5862c51b382ffca1eb687b4bc68`，仅用于构建和回归 |
 | InfiniOps `DOC_REV` | 由发出方提供包含下列五个文件的 Git 提交。不可用 `OPS_REV` 代替 |
 
-**发出前的待办** 编写本清单时，InfiniRT 变更仍在本地，InfiniOps 的五个文件尚未提交。发出方需先让接手端能从两仓获取指定提交，提供 `RT_URL`、`OPS_URL`、对应引用和三个完整提交号。拿不到所需提交或文件时回报缺项，不能据此开始验收。
+**发出前的待办（第 1 轮已核实）** 编写本清单时，InfiniRT 变更仍在本地，InfiniOps 的五个文件尚未提交。发出方需先让接手端能从两仓获取指定提交，提供 `RT_URL`、`OPS_URL`、对应引用和三个完整提交号。拿不到所需提交或文件时回报缺项，不能据此开始验收。
 
 按[实施方案](implementation-plan.md)第 6.2 节在新目录接收，以下步骤沿用同一 Bash 环境。在 InfiniOps 文档提交上核验材料，并为回填建立独立分支。若已有上一轮回填，从包含该轮的最新指定文档提交接手，使用新的分支名。
 
@@ -104,21 +104,72 @@ PY
 
 ## 4. 目标机回填
 
-**尚未回填。** 首轮接手时填写下表，后续每轮追加同样的小节。即使中途受阻也交回已执行的结果。原机器的配置失败不计入目标机统计。
+后续每轮追加同样的小节。即使中途受阻也交回已执行的结果。原机器的配置失败不计入目标机统计。
 
-### 第 1 轮 · 待执行
+**交回** 在本轮末尾写明最后完成的步骤、尚需处理的问题、影响范围、负责人和下一条命令。回到 `$OPS_REPO`，在文档分支上只提交本页。按[实施方案](implementation-plan.md)第 6.2 节交回可获取的 Git 引用、代码及回填提交号、本轮编号。由阶段负责人复核并汇总，保留两端历史结果及未决项。
 
-- 执行日期、负责人、接收的 `DOC_REV`、实际 `RT_REV`、`OPS_REV`、修复提交及对照版本待填。
-- 设备型号和编号、驱动、Neuware、CNRT、编译器、CMake、Python、PyTorch、torch-mlu 版本、构建选项和相对上述步骤的差异待填。
+### 第 1 轮 · 2026-12-16 UTC · Cambricon 平台（Codex 执行，Git 署名 xuzhengzhong）
+
+#### 接收版本与环境
+
+| 输入 | 实际提交和引用 |
+| --- | --- |
+| `DOC_REV` | `bf7cfdfdaab73ea1cdadb00c8d2308b8b8adc6f3`，`xu-zhengzhong/InfiniOps` 的 `docs/sparse-tensor`。已核对五份交接材料，回填分支为 `docs/stage-1-cambricon` |
+| `OPS_REV` | `a95428fa225de5862c51b382ffca1eb687b4bc68`，文档提交的直接父提交，仅用于构建和回归 |
+| `RT_REV` | `073f3d3b49edc6d314222cb017247e55ed593ce9`，`xu-zhengzhong/InfiniRT` 的 `feat/sparse-tensor-view` |
+| `BASE_REV` | `1960d2c69ccd6d6c8f18742d734d8333a2cdc422`，候选直接父提交。两仓均无代码修复提交 |
+
+- 环境为 Anolis OS 8.8 AArch64、MLU590-M9C 物理卡 0、驱动 5.10.35、Neuware 4.1.2、CNRT 7.1.1、CNDrv 用户态库 3.1.2、CNNL 2.0.3、CNNL Extra 2.1.0、CNPAPI 4.1.1、cncc 5.1.2。沙箱内 CNRT 枚举为 0 张卡，真机测试在宿主机设置 `MLU_VISIBLE_DEVICES=0`，PyTorch 可见 1 张卡，实际在 `mlu:0` 分配成功。
+- 使用 GCC 11.4.0、C++17、OpenMP 4.5、CMake/CTest 3.28.1、Ninja 1.11.1、Python 3.10.14、PyTorch 2.1.0（C++11 ABI 0）、torch-mlu 1.25.3+torch2.1.0、pytest 9.1.1、pybind11 2.13.6、libclang 18.1.1 和经项目 SHA-256 校验的 nlohmann/json 3.12.0。按原 smoke 脚本设置 `HOST_CXX` 和测试时的 `CXX` 为 `/usr/bin/g++`（8.5.0）。
+- 在新目录从远端接收并校验 Git 对象，分别导出三个代码版本。在独立 Bash 环境排除旧 Infini 安装路径，将 Ninja 加入 `PATH`，将 `$NEUWARE_HOME/include` 加入 `CPLUS_INCLUDE_PATH`。第 2、3 节均为 Release，关闭自动检测，只启用 CPU 和 Cambricon 后端。本机 `CMAKE_INSTALL_LIBDIR=lib64`，下文的库检查及[稠密对照](stage-1-handoff.md#补充检查)相应使用 `lib64`。
+
+#### 验收结果
+
+完整 CTest 按外层注册项计数。分项、内层消费者和诊断对照均不重复计入总数。InfiniRT 不经过算子分派，本轮不验收稀疏算子实现索引。分步退出码保存在 `$WORK/steps.log`，全量 CTest 输出及两层日志副本为 `$WORK/ctest.log`、`$WORK/ctest-full-outer.log` 和 `$WORK/ctest-full-consumer.log`。
 
 | 验收项 | 退出码及通过 / 失败 / 跳过，另列未选中 | 结论 | 实际标记、跳过原因或失败复现 |
 | --- | --- | --- | --- |
-| InfiniRT 配置、构建、安装，逐步记录 | 未执行 | 待验 | — |
-| 完整 CTest | 未执行 | 待验 | — |
-| MLU 分量、运行时、图和分派 | 未执行 | 待验 | — |
-| 安装消费者及稠密兼容性对照 | 未执行 | 待验 | — |
-| InfiniOps 配置、构建、安装 | 未执行 | 待验 | — |
-| 既有 smoke 总计及其中 MLU 实测 | 未执行 | 待验 | — |
-| 外部编译失败对照 | 未执行 | 待验 | 未触发时注明不适用原因 |
+| InfiniRT 配置、构建、安装 | 候选及父提交各为 0、0、0 | 通过 | 均按第 2 节使用 Ninja、`-j 8`、`INFINI_RT_BUILD_TESTING=ON`，分别安装到 `$PREFIX`、`$BASE_PREFIX` |
+| 完整 CTest | 退出 8，16 / 1 / 0，未选中 0 | **失败** | 17 项全部执行，唯一失败为 `test_cambricon_graph`（SIGSEGV）。外层和内层 `LastTest.log` 均无跳过信息 |
+| 稀疏工厂、CPU 和 MLU 分量 | 3 / 0 / 0 | 通过 | `test_sparse_tensor_view` 及两个分量用例通过。外层有 `COO and CSR buffer checks passed on cpu:0.` 和 `COO and CSR buffer checks passed on cambricon:0.` |
+| MLU 运行时、图和分派 | 2 / 1 / 0 | **失败** | `test_cambricon_runtime` 和 `test_runtime_dispatch` 通过，无内部跳过。图失败的父提交及 CNRT 对照见下文 |
+| 安装消费者 | 2 / 0 / 0 | 通过 | `test_install`、`test_install_consumer` 通过。内层有 `Installed COO and CSR views passed.` 和 `Installed runtime passed on cambricon:0.`。`ldd` 指向临时安装库，与正式库 `cmp` 退出 0 |
+| 稠密兼容性 | 2 / 0 / 0，布局与符号比较均退出 0 | 通过 | `test_core` 和 `test_tensor_view_allocations` 通过。前后 `TensorView` 均为 160 字节、对齐 8，19 个去重后的公开成员符号签名一致 |
+| InfiniOps 配置、构建、安装 | 依次退出 0、0、0 | 通过 | 第 3 节 smoke 构建，`INFINI_RT_ROOT="$PREFIX"`，启用 Torch 和 Python 绑定，`-j 6`。确认 15 个 MLU 内核按 `mtp_592` 编译并链接。安装扩展的 `ldd` 指向本轮安装目录，所带 `libinfinirt.so` 与候选正式库 `cmp` 退出 0 |
+| 既有 smoke 总计 | 退出 2，0 / 0 / 16，另有 1 个收集错误，22,845 项未选中 | **失败** | `tests/test_topk_softmax.py:14` 读取 `torch.uint32` 失败，未进入测试体。16 项均为收集阶段因当前平台或构建未提供对应算子而跳过 |
+| 其中 MLU 参数用例 | JUnit 中 0 / 0 / 0，实际执行 0 | **待验** | 没有带 `mlu` 设备参数的结果。无法从本轮输出拆分 MLU 未选中数。设备探测和 MLU 内核编译不计作 smoke 通过 |
+| 外部编译失败对照 | 未执行 | 不适用（触发条件未满足） | 收集中断，`test_cpp_configless_calls_use_first_active_implementation` 未运行，本平台该用例仍待验。原 CPU 和 MetaX 失败记录保留 |
 
-**交回** 在本轮末尾写明最后完成的步骤、尚需处理的问题、影响范围、负责人和下一条命令。回到 `$OPS_REPO`，在文档分支上只提交本页。按[实施方案](implementation-plan.md)第 6.2 节交回可获取的 Git 引用、代码及回填提交号、本轮编号。由阶段负责人复核并汇总，保留两端历史结果及未决项。
+#### 图测试失败对照
+
+保留首轮全量日志后，在相同工具链、设备和 SDK 下分别运行两版原始测试。按第 2 节将父提交单独导出到 `$BASE_SRC`，替换构建、安装目录为 `$BASE_BUILD` 和 `$BASE_PREFIX`。两版的 `tests/test_native_graph.cc` 和 `src/native/cambricon/runtime_.h` 内容一致。
+
+```bash
+export MLU_VISIBLE_DEVICES=0
+ulimit -c 0
+for b in "$BASE_BUILD" "$BUILD"; do
+  exe="$b/tests/test_cambricon_graph"
+  ldd "$exe" | grep -E 'infinirt|cnrt'
+  rc=0
+  "$exe" || rc=$?
+  printf '%s exit=%d\n' "$b" "$rc"
+  catchsegv "$exe" || printf 'catchsegv exit=%d\n' "$?"
+done
+```
+
+- `ldd` 确认两版各自加载对应构建库。父提交和候选单跑均退出 139，经 `catchsegv` 诊断也均退出 139。两次故障栈都包含 `libcnrt.so!cnrtTaskTopoEntityDestroy` 和 `libcndrv.so!cnTaskTopoEntityDestroy`。
+- 独立诊断 `$WORK/graph-cnrt.cc` 仅链接 CNRT，按原用例在非默认队列以 relaxed 模式捕获 16 字节设备间拷贝，实例化后用两组不同输入重放，每次同步队列并回读。两次数据均匹配，调用 `cnrtTaskTopoEntityDestroy` 时退出 139。该故障在本机可脱离 InfiniRT 复现，具体原因待 SDK 维护者确认。保留完整 CTest 失败，以上诊断不计入通过项。
+
+#### smoke 收集中断
+
+在第 3 节的安装环境中，原命令为 `python -m pytest tests -m smoke -q -rs --junitxml="$WORK/smoke-cambricon.xml"`。PyTorch 2.1.0 加载 torch-mlu 后仍无 `uint32` 属性。[既有测试](../../tests/test_topk_softmax.py#L14)在模块导入时求值参数列表，报 `AttributeError: module 'torch' has no attribute 'uint32'`。最小复现语句为 `python -c 'import torch, torch_mlu; print(torch.uint32)'`。
+
+已逐项核对 `$WORK/smoke-cambricon.xml` 的 17 条记录，全部为收集错误或跳过。未选中数来自 `$WORK/smoke-cambricon.log` 的终端摘要。按需求方确认，仅保留原命令结果，未忽略收集错误、筛除模块、替换类型或修改测试。
+
+#### 交回与下一步
+
+本轮最后完成了 smoke 原命令及日志、JUnit 核查。目标机已补齐原机器缺少 CNRT 后未能取得的构建、安装和稀疏视图真机证据。图测试和 smoke 仍阻塞验收，未发现需要在阶段 1 稀疏视图中修复的缺陷。仅回填本页，不核销阶段 0 问题，不进入阶段 2。
+
+1. **InfiniRT Cambricon 维护者与 SDK 维护者**先执行 `MLU_VISIBLE_DEVICES=0 "$BUILD/tests/test_cambricon_graph"`，核查图实例销毁故障。处理后在新轮次重跑完整 CTest 并复核内外层标记。
+2. **InfiniOps 框架维护者**确认测试收集与 Cambricon 版 PyTorch 的兼容性。确定可复验版本后，由平台负责人按第 3 节在新目录重跑原 smoke 命令，核对 MLU 覆盖。若触发外部编译失败，补做父提交对照。
+3. **阶段负责人**按[实施方案第 6 节](implementation-plan.md#6-跨平台开发与交接)复核第 1 轮及对应 Git 提交，保留两端历史和未决项。后续结果在本页追加。
