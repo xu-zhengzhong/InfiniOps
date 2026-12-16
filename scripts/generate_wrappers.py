@@ -39,7 +39,7 @@ _INCLUDE_DIR = _GENERATION_DIR / "include"
 
 _INDENTATION = "  "
 
-_OP_NAMESPACE_PREFIXES = ("special", "linalg", "fft")
+_OP_NAMESPACE_PREFIXES = ("special", "linalg", "fft", "blas")
 
 # Temporary compatibility operators used directly by InfiniLM. Keep their
 # generated C++ dispatch available, but do not expose legacy C or Python APIs.
