@@ -2,9 +2,20 @@
 
 ## 1. 范围与结论
 
+**通过，2026-12-16。阶段 0 双端验收完成，下一接手方为 MetaX，等待阶段 1 启动。**
+
+MetaX 的 33 个 FP32 入口已真机验证，保留第 4 节的两项 `nrm2` 已知限制。Cambricon 已验证 `mtp_592` 编译、MLU590-M9C 真机执行和固定 master 的标准 smoke。补齐外部 C++ 搜索路径后，100 项通过、1 项失败，15 个 MLU 调用条目全部通过。另有一个已确认的收集问题。
+
+**Cambricon 无裁剪构建两次均因 CNNL Extra 缺少工作区查询接口 v3 失败，全量 pytest 未执行。** 需求方确认本轮仅记录该问题，不阻塞阶段 0。详见[第 5 节的决定与复现命令](#5-cambricon-回填)。
+
+<details>
+<summary>MetaX 发出时的状态（Cambricon 补验前）</summary>
+
 **待 Cambricon 接手，2026-12-16。MetaX 阶段 0 补验通过，阶段 1 尚未启动。**
 
 目标镜像上 33 个 FP32 mcBLAS 入口均已真机调用。144 项中 142 项通过，`nrm2` 两项数值差异经需求方确认作为已知限制保留。固定 master 的 smoke 和全量基线已建立，全部 40 个已有失败均复现。详见[本轮结果与复现命令](#2026-12-16-metax-目标镜像补验)。接手方只需按第 5 节核验 Cambricon 阶段 0 环境与基线。
+
+</details>
 
 <details>
 <summary>首次交接记录（以下为补验前的历史状态）</summary>
@@ -31,6 +42,20 @@
 | 编译环境 | Ubuntu 24.04，mxcc 1.0.0，GCC 13.3，CMake 3.31.10，Ninja 1.11.1 |
 | 测试环境 | Python 3.12.11，PyTorch 2.8.0+metax3.5.3.9，pybind11 3.1.0，libclang 18.1.1，pytest 8.4.1，pytest-xdist 3.9.0 |
 | GitHub 可获取的证据 | 第 3 节的基线统计、失败分组、逐例程预查结果及探针源码。原始报告文件名仅供本机追溯，换机按第 4 节重新生成 |
+
+### 2026-12-16 Cambricon 接收与环境
+
+| 项目 | 本轮记录 |
+| --- | --- |
+| 接收提交 | [`228f45bb5402c098f8ef6a6b4b7c6c68730480c5`](https://github.com/xu-zhengzhong/InfiniOps/blob/228f45bb5402c098f8ef6a6b4b7c6c68730480c5/docs/blas/stage-0-handoff.md)，接收时工作区干净，`HEAD`、`origin/feat/blas-fp32` 与 GitHub 分支一致 |
+| 实测源码 | [固定 master `a95428fa225de5862c51b382ffca1eb687b4bc68`](https://github.com/xu-zhengzhong/InfiniOps/commit/a95428fa225de5862c51b382ffca1eb687b4bc68)，接收时与远端 master 一致。smoke、full 和 full 独立复现均从该提交单独导出 |
+| InfiniRT | [`9efe3996ead72121413e17ea9edc0832a6316e64`](https://github.com/InfiniTensor/InfiniRT/commit/9efe3996ead72121413e17ea9edc0832a6316e64)，Release，CPU + Cambricon，安装到 `$R/rt/prefix` |
+| 镜像与系统 | 需求方于 2026-12-16 确认使用 `cambricon/pytorch:v1.25.3-torch2.1-anolisos8.8-py310`，接受缺少镜像摘要，以第 5 节组件校验值辅助核对。Anolis OS 8.8，aarch64 |
+| 硬件与驱动 | `cnmon` 5.10.35 枚举 8 张 MLU590-M9C，每卡 39761 MiB，固件 1.5.0。CNRT 查询驱动 5.10.35，`MLU_VISIBLE_DEVICES=1` 时仅见 `mlu:0`，PCI `0000:14:00.0` 对应物理卡 1 |
+| SDK | `NEUWARE_HOME=/usr/local/neuware`，Neuware 4.1.2，cncc 5.1.2（Clang 11.1.0），CNRT 7.1.1，CNNL 2.0.3，CNNL Extra 2.1.0，CNPAPI 4.1.1 |
+| 构建工具 | GCC/G++ 11.4.0，CMake 3.28.1，Ninja 1.11.1.4（Python 包），pip 24.3.1，scikit-build-core 1.2.0，pybind11 3.1.0，libclang 18.1.1，nlohmann/json 3.12.0 |
+| 测试环境 | Python 3.10.14，PyTorch 2.1.0，torch_mlu 包版本 `1.25.3+torch2.1.0`（模块 `__version__` 为 `1.25.3-torch2.1.0`），NumPy 1.26.4，pytest 8.4.1，pytest-xdist 3.9.0，`OMP_NUM_THREADS=1` |
+| 安装与加载 | 本机 `R=/tmp/infiniops-cambricon-stage0.scIJ48TV`。smoke 的 Python 扩展、`libinfiniops.so`、`libinfinirt.so` 均从 `$R/baseline/pkg-smoke/infini` 加载，后者与独立安装逐字节相同。进程映射中的 CNRT、CNNL、CNNL Extra、CNPAPI 和 `libcndrv.so.3.1.2` 均来自 `$NEUWARE_HOME/lib64`。full 未生成安装包 |
 
 ## 3. 本机预查结果
 
@@ -116,6 +141,60 @@
 | `mcblasStrsv` | `basic`、`empty`、`unit`、`trans_c`、`negative` | 无 |
 
 </details>
+
+### 2026-12-16 Cambricon 固定 master 基线
+
+两种配置均为 Release，仅启用 CPU、Cambricon 和 Python 绑定，关闭自动检测、Torch 和 Linked 后端。smoke 使用标准选集，full 关闭裁剪且未传入任何算子名单。下表按各轮原始退出码记录。本阶段未注册 BLAS 算子，候选版本和新增失败差集均不适用。
+
+| 配置与报告前缀 | 选中条目 | 通过 | 失败 | 收集错误 | pytest / JSON 跳过 | MLU 通过 / 失败 | 退出码 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| smoke 构建、安装、设备核验 | — | — | — | — | — | — | 构建安装 0，核验 0 |
+| 首次 `smoke` | 149 | 91 | 10 | 4 | 64 / 48 | 15 / 0 | 1 |
+| 首次失败项 `retest-smoke` | 10 | 0 | 10 | 0 | 0 / 0 | 0 / 0 | 1 |
+| 补齐搜索路径 `smoke-sdk`（采用） | 149 | 100 | 1 | 4 | 64 / 48 | 15 / 0 | 1 |
+| 最终失败项 `retest-smoke-sdk` | 1 | 0 | 1 | 0 | 0 / 0 | 0 / 0 | 1 |
+| full 构建及独立复现 | 未收集 | — | — | — | — | 未运行 | 两次构建均为 1 |
+
+**收集与覆盖。** 两次标准 smoke 的 4 个 worker 各报告一次相同的 `tests/test_topk_softmax.py:14` 收集错误。PyTorch 2.1.0 无 `torch.uint32`，模块在参数化时抛出 `AttributeError`，未进入 MLU 跳过判断。单进程收集和单模块复现均退出 2。两轮 JUnit 的 `tests=169`，同一收集节点下合并了 4 个 `error`，共 166 个 `testcase`。pytest 另计 16 个收集期跳过模块，明细中的 48 项跳过为 setup 40 项、call 8 项。独立收集的 149 个 smoke `nodeid` 与两轮合并明细逐项一致，无缺项、重复、意外新增跳过、进程崩溃或超时，无需追加继续收集模式。
+
+**2026-12-16 收集错误的初始判定。** 需求方确认，仅上述 `torch.uint32` 收集错误可按固定 master 已有问题登记，前提是两套测试的其余可收集用例完整执行且其他证据齐全。随后对 full 构建失败的单独决定见[第 5 节](#5-cambricon-回填)。
+
+**设备执行。** 两轮 smoke 共用同一安装包，查询到的 13 个类在 `cambricon` 和 `mlu` 下的活跃槽位逐类一致。下表取控制进程合并明细中 `torch_device=mlu`、`stage=call` 的非跳过条目，按单轮计。最终另有 85 个未标设备的通过条目。无实现的占位项不计入 MLU 执行数。
+
+| 算子 | 活跃槽位 | 测试槽位 | 通过 / 失败 |
+| --- | --- | --- | ---: |
+| `add` | 0 | 0 | 3 / 0 |
+| `gemm` | 0 | 0 | 2 / 0 |
+| `mul` | 0 | 未标 | 3 / 0 |
+| `relu` | 0 | 0 | 3 / 0 |
+| `rms_norm` | 0 | 0 | 2 / 0 |
+| `silu_and_mul` | 0 | 0 | 2 / 0 |
+
+`Cast`、`Cat`、`CausalSoftmax`、`CausalSoftmaxInfinilm`、`Linear`、`Matmul` 和 `Swiglu` 无 Cambricon 活跃槽位。实际使用的 smoke 包另行调用已有 FP32 ReLU，跟踪记录为 `Relu / cambricon / 0`。向当前 MLU 队列提交 `[-3, 0, 2, 4]`，同步后从 `mlu:0` 回读 `[0, 0, 2, 4]`，精确匹配。该检查独立于 pytest 计数。
+
+**外部 C++ 用例。** 首次的 10 项失败均在 call 环节，单独复跑全部复现。外部 `c++` 编译器包含 InfiniRT 的 Cambricon 头时找不到 `cnrt.h`。复用同一安装包，仅为测试进程设置 Neuware 的 `CPLUS_INCLUDE_PATH` 和 `LIBRARY_PATH`，9 项恢复通过。剩余 1 项的错误原因改变，按新环境单独复跑仍失败。
+
+<details>
+<summary>首次 10 个失败 nodeid 及最终保留项</summary>
+
+首行是最终保留项。其 C++ 代码调用 `infini::ops::Abs`，本配置生成器已提示 `abs`、`clamp`、`exp` 不可用，编译时报告 `Abs` 未声明。同时，测试自定义的 `ConfiglessSelection` 在 `operator.h:394,407` 实例化时报告 `OperatorFactory` 类型不完整。失败发生于编译，未执行该用例的二进制。
+
+```text
+tests/test_cpp_api.py::test_cpp_configless_calls_use_first_active_implementation
+tests/test_cpp_api.py::test_cpp_base_headers_compile_with_metadata_views[base/clamp.h]
+tests/test_cpp_api.py::test_cpp_base_headers_compile_with_metadata_views[base/moe_sum.h]
+tests/test_cpp_api.py::test_cpp_base_headers_compile_with_metadata_views[base/scaled_dot_product_attention.h]
+tests/test_cpp_api.py::test_cpp_operator_call_trace_is_json
+tests/test_cpp_api.py::test_cpp_polymorphic_context_smoke
+tests/test_cpp_api.py::test_cpp_returning_call_smoke
+tests/test_cpp_api.py::test_cpp_rms_norm_validation_in_release
+tests/test_cpp_api.py::test_tuning_cache_round_trip
+tests/test_cpp_api.py::test_tuning_disabled_by_default
+```
+
+</details>
+
+**全量构建失败（已确认不阻塞本轮）。** smoke 和两次独立的 full 构建均已用 `cncc --bang-mlu-arch=mtp_592` 编译全部 15 个既有 `.mlu` 文件。smoke 的链接命令包含全部 15 个目标文件。full 在主机编译 `operator_call_instantiations_1.cc` 时于 [Flash Attention 启动器第 157 行](https://github.com/xu-zhengzhong/InfiniOps/blob/a95428fa225de5862c51b382ffca1eb687b4bc68/src/native/cambricon/ops/flash_attn_varlen_func/kernel.h#L157)引用了未声明的 `cnnlGetFlashAttentionForwardWorkspaceSize_v3`。安装包 `cnnlextra-2.1.0-1.an8.aarch64` 的 `cnnl_extra.h:11478` 和 `libcnnl_extra.so.2.1.0` 均只提供该查询的 v2。第二次干净构建在相同位置报同一错误。full 尚未完成链接、安装、加载、收集及设备测试，不能推断其用例通过率。
 
 ## 4. MetaX 复跑及发出条件
 
@@ -560,8 +639,267 @@ PY
 
 ## 5. Cambricon 回填
 
+### 2026-12-16 验收与需求方决定
+
+**Cambricon 阶段 0 通过。** 已核对固定基线、MetaX 实测提交 `6226f6b19b4775b47cc4e72e5be82e4f90177108` 和接收提交的祖先关系。MetaX 实测后仅本页有变化，探针树仍为 `571b7dd824e343a2b8dc3a30d4a7681717fc0692`。接收时第 4 节已确认的 33 个入口、142/144、两项 `nrm2` 限制和 40 个 master 失败记录完整。本轮只补验环境和固定 master，未修改源码、测试、接口、容差或生成器，未开发 BLAS 或 BANG C 实现。
+
+需求方先确认镜像来源及摘要缺失的处理方式，并允许按第 3 节所述条件保留 `torch.uint32` 收集错误。后续两次无裁剪构建均在同一处失败，需求方于 2026-12-16 对此明确决定“**不阻塞只记录**”。本轮据此保留 full 构建失败及其后的测试缺口，按已完整执行的 smoke、真机核验和固定 master 失败复现证据验收。未替换 CNNL Extra 接口、屏蔽模块或使用裁剪构建代替 full。
+
+**尚缺的对照。** 当前可以按 `smoke-sdk` 复核 smoke 回归。full 只有编译失败记录，尚无用例级失败集合可作差集。Cambricon 负责人取得与环境兼容、同时声明和导出 `cnnlGetFlashAttentionForwardWorkspaceSize_v3` 的头文件和动态库后，记录变更的组件版本及校验值，按下方命令从固定 master 重建受影响的对照。任何需要改动主分支代码、接口或测试预期的处理方式另行确认。
+
+<details>
+<summary>复现 Cambricon 环境、构建、真机检查、测试及失败项</summary>
+
+从已核对的交接分支根目录在指定镜像内执行。进程须能访问 MLU，沙箱内曾报 `CN_ERROR_NO_DEVICE`，以下真机记录均来自可访问硬件的进程。按实际分配替换物理卡号，先用 `cnmon` 和 CNRT 核对 PCI 地址。沿用测试按模块和用例路径的 SHA-256 模 2³² 设置 Python 和 PyTorch 种子以及各用例原始容差。
+
+```bash
+set -euo pipefail
+BASE=a95428fa225de5862c51b382ffca1eb687b4bc68
+RT=9efe3996ead72121413e17ea9edc0832a6316e64
+ROOT=$(git rev-parse --show-toplevel)
+R=$(mktemp -d)
+RUN="$R/baseline"
+mkdir -p "$RUN" "$R/rt" "$R/dep/json" "$R/recheck"
+export NEUWARE_HOME=/usr/local/neuware MLU_VISIBLE_DEVICES=1 OMP_NUM_THREADS=1
+export PLATFORM=cambricon INFINI_RT_ROOT="$R/rt/prefix" CMAKE_BUILD_PARALLEL_LEVEL=24
+export LD_LIBRARY_PATH=/usr/local/openmpi/lib:/usr/local/gcc-11.4.0/lib64:/lib:/usr/lib:/usr/local/lib:$NEUWARE_HOME/lib64
+unset INFINI_OPS_OPS INFINI_OPS_TORCH_OPS CMAKE_ARGS SKBUILD_CMAKE_DEFINE PYTHONPATH
+unset CPLUS_INCLUDE_PATH LIBRARY_PATH INFINI_OPS_INSTALL_PREFIX
+cnmon all
+cncc --version
+cat "$NEUWARE_HOME/version.txt"
+rpm -q cntoolkit cnrt cnnl cnnlextra
+grep -n cnnlGetFlashAttentionForwardWorkspaceSize "$NEUWARE_HOME/include/cnnl_extra.h"
+nm -D "$NEUWARE_HOME/lib64/libcnnl_extra.so" | grep cnnlGetFlashAttentionForwardWorkspaceSize
+
+python -m venv --system-site-packages "$R/venv"
+source "$R/venv/bin/activate"
+export PATH="$VIRTUAL_ENV/bin:/usr/local/python3.10/bin:$PATH"
+export PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+python -m pip install --no-cache-dir --index-url https://pypi.org/simple pip==24.3.1 \
+  scikit-build-core==1.2.0 pybind11==3.1.0 libclang==18.1.1 \
+  pytest==8.4.1 pytest-xdist==3.9.0 packaging pyyaml jinja2
+git clone --depth 1 --no-checkout https://github.com/InfiniTensor/InfiniRT.git "$R/rt/src"
+git -C "$R/rt/src" cat-file -e "$RT^{commit}" || git -C "$R/rt/src" fetch --depth 1 origin "$RT"
+git -C "$R/rt/src" checkout --detach "$RT"
+cmake -S "$R/rt/src" -B "$R/rt/build" -G Ninja -DWITH_CPU=ON -DWITH_CAMBRICON=ON \
+  -DAUTO_DETECT_DEVICES=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib \
+  -DCMAKE_INSTALL_PREFIX="$INFINI_RT_ROOT"
+cmake --build "$R/rt/build" -j24
+cmake --install "$R/rt/build"
+
+# The run used a local copy of this exact archive.
+curl -fL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz -o "$R/dep/json.tar.xz"
+echo "42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa  $R/dep/json.tar.xz" | sha256sum -c
+tar -xf "$R/dep/json.tar.xz" --strip-components=1 -C "$R/dep/json"
+
+build_baseline() (
+  mode=$1
+  mkdir "$RUN/$mode"
+  git -C "$ROOT" archive "$BASE" | tar -xC "$RUN/$mode"
+  cd "$RUN/$mode"
+  smoke=OFF
+  if [ "$mode" = smoke ]; then smoke=ON; fi
+  rc=0
+  python -m pip install . --no-build-isolation --no-deps --no-index --no-cache-dir -v \
+    --target "$RUN/pkg-$mode" -C "build-dir=$RUN/build-$mode" -C build.verbose=true \
+    -C "cmake.define.INFINI_RT_ROOT=$INFINI_RT_ROOT" \
+    -C cmake.define.AUTO_DETECT_DEVICES=OFF -C cmake.define.AUTO_DETECT_BACKENDS=OFF \
+    -C cmake.define.WITH_CPU=ON -C cmake.define.WITH_CAMBRICON=ON \
+    -C cmake.define.WITH_TORCH=OFF -C cmake.define.WITH_LINKED=OFF \
+    -C cmake.define.GENERATE_PYTHON_BINDINGS=ON -C cmake.build-type=Release \
+    -C "cmake.define.INFINI_OPS_SMOKE_BUILD=$smoke" \
+    -C "cmake.define.FETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=$R/dep/json" \
+    >"$RUN/build-$mode.log" 2>&1 || rc=$?
+  echo "$rc" >"$RUN/build-$mode.exit"
+  grep -E 'cncc -c --bang-mlu-arch=mtp_592| -o src/libinfiniops.so |: error:' "$RUN/build-$mode.log" || true
+  find "$RUN/build-$mode/src" -name kernel.o -size +0 | wc -l
+)
+build_baseline smoke
+build_baseline full
+if [ "$(cat "$RUN/build-full.exit")" != 0 ]; then
+  (RUN="$R/recheck"; build_baseline full)
+fi
+```
+
+接上面的 shell 环境。每套构建成功后独立核验设备、实现槽位和加载路径。保留原始退出码，构建失败时禁止导入另一套包。当前镜像仅 smoke 进入此步骤。
+
+```bash
+run_tests() {
+  local name=$1 rc=0
+  shift
+  python -m pytest "$@" --devices cambricon -n 4 -rs --tb=short \
+    --report "$RUN/$name.json" --junitxml="$RUN/$name.xml" >"$RUN/test-$name.log" 2>&1 || rc=$?
+  echo "$rc" >"$RUN/$name.exit"
+}
+retest_failures() {
+  local name=$1
+  local -a ids
+  python - "$RUN/$name.details.jsonl" <<'PY' >"$RUN/$name.ids"
+import json, sys
+for row in map(json.loads, open(sys.argv[1])):
+    if row["outcome"] == "failed":
+        print(row["nodeid"])
+PY
+  mapfile -t ids <"$RUN/$name.ids"
+  if (( ${#ids[@]} )); then run_tests "retest-$name" "${ids[@]}"; fi
+}
+for mode in smoke full; do
+  if [ "$(cat "$RUN/build-$mode.exit")" != 0 ]; then continue; fi
+  (
+    cd "$RUN/$mode"
+    export PYTHONPATH="$RUN/pkg-$mode" INFINI_OPS_INSTALL_PREFIX="$RUN/pkg-$mode/infini"
+    export LD_LIBRARY_PATH="$INFINI_OPS_INSTALL_PREFIX:$LD_LIBRARY_PATH"
+    rc=0
+    INFINI_OPS_TRACE_CALLS=1 python -u -B - "$RUN/$mode.slots.json" <<'PY' >"$RUN/check-$mode.log" 2>&1 || rc=$?
+import ctypes as c, json, hashlib, os, sys
+from pathlib import Path
+import infini.ops as ops
+import torch, torch_mlu
+prefix = Path(os.environ["INFINI_OPS_INSTALL_PREFIX"]).resolve()
+assert Path(ops.__file__).resolve().is_relative_to(prefix)
+print("ops", ops.__file__, torch.__version__, torch_mlu.__version__)
+print("uint32", hasattr(torch, "uint32"))
+rt = c.CDLL("libcnrt.so")
+for fn in ("cnrtDriverGetVersion", "cnrtGetLibVersion"):
+    ver = [c.c_int() for _ in range(3)]
+    assert getattr(rt, fn)(*(c.byref(x) for x in ver)) == 0
+    print(fn, *[x.value for x in ver])
+bus = c.create_string_buffer(64)
+n = c.c_uint()
+assert rt.cnrtGetDeviceCount(c.byref(n)) == 0 and n.value == 1
+assert rt.cnrtDeviceGetPCIBusId(bus, 64, 0) == 0
+print("MLU_VISIBLE_DEVICES", os.environ["MLU_VISIBLE_DEVICES"], "PCI", bus.value)
+assert torch.mlu.is_available() and torch.mlu.device_count() == 1
+print("current", torch.mlu.current_device(), torch.mlu.get_device_properties(0))
+slots = {k: {p: list(cls.active_implementation_indices(p)) for p in ("cambricon", "mlu", "cpu")}
+         for k, cls in vars(ops).items() if isinstance(cls, type) and hasattr(cls, "active_implementation_indices")}
+Path(sys.argv[1]).write_text(json.dumps(slots, indent=2, sort_keys=True) + "\n")
+print("classes", len(slots), "active", sum(bool(x["cambricon"]) for x in slots.values()), "Gemm", slots["Gemm"], "Relu", slots["Relu"])
+assert all(v["cambricon"] == v["mlu"] for v in slots.values())
+assert 0 in slots["Gemm"]["cambricon"] and 0 in slots["Relu"]["cambricon"]
+x = torch.tensor([-3.0, 0.0, 2.0, 4.0], dtype=torch.float32, device="mlu:0")
+y = torch.full_like(x, -99.0)
+ops.relu(x, y, stream=torch.mlu.current_stream().mlu_stream, implementation_index=0)
+torch.mlu.synchronize()
+print("relu", y.device, y.cpu().tolist())
+assert y.device == torch.device("mlu:0") and y.cpu().tolist() == [0.0, 0.0, 2.0, 4.0]
+libs = {Path(s.split()[-1]) for s in Path("/proc/self/maps").read_text().splitlines()
+        if any(k in s for k in ("libinfini", "libcnrt", "libcnnl", "libcnpapi", "libtorch_mlu", "libcndrv", "libtorch_cpu", "/infini/ops"))}
+for f in sorted(libs):
+    print(hashlib.sha256(f.read_bytes()).hexdigest(), f)
+assert {prefix / "libinfiniops.so", prefix / "libinfinirt.so"} <= libs
+assert (prefix / "libinfinirt.so").read_bytes() == (Path(os.environ["INFINI_RT_ROOT"]) / "lib/libinfinirt.so").read_bytes()
+PY
+    echo "$rc" >"$RUN/check-$mode.exit"
+    test "$rc" = 0
+    sel=()
+    if [ "$mode" = smoke ]; then
+      sel=(-m smoke)
+      run_tests smoke tests -m smoke
+    fi
+    for check in collect topk; do
+      targets=(tests "${sel[@]}")
+      if [ "$check" = topk ]; then targets=(tests/test_topk_softmax.py); fi
+      rc=0
+      name="$check-$mode"
+      python -m pytest "${targets[@]}" --devices cambricon --collect-only -q -rs --tb=short \
+        --report "$RUN/$name.json" --junitxml="$RUN/$name.xml" >"$RUN/$name.log" 2>&1 || rc=$?
+      echo "$rc" >"$RUN/$name.exit"
+    done
+    if [ "$mode" = smoke ]; then retest_failures smoke; fi
+    export CPLUS_INCLUDE_PATH="$NEUWARE_HOME/include" LIBRARY_PATH="$NEUWARE_HOME/lib64"
+    name=$mode
+    if [ "$mode" = smoke ]; then name=smoke-sdk; fi
+    run_tests "$name" tests "${sel[@]}"
+    retest_failures "$name"
+    python - "$RUN" "$mode" "$name" <<'PY'
+from collections import Counter
+from pathlib import Path
+import json, sys
+root = Path(sys.argv[1])
+mode, name = sys.argv[2:]
+ids = [s for s in (root / f"collect-{mode}.log").read_text().splitlines()
+       if s.startswith("tests/") and "::" in s]
+for tag in dict.fromkeys((mode, name)):
+    rows = list(map(json.loads, (root / f"{tag}.details.jsonl").open()))
+    assert Counter(ids) == Counter(r["nodeid"] for r in rows)
+    print(tag, Counter((r["stage"], r["outcome"]) for r in rows))
+    print(Counter((r["operator"], r["implementation_index"], r["outcome"]) for r in rows
+                  if r["torch_device"] == "mlu" and r["stage"] == "call" and r["outcome"] != "skipped"))
+    failed = {(r["nodeid"], r["stage"]) for r in rows if r["outcome"] == "failed"}
+    if failed:
+        again = map(json.loads, (root / f"retest-{tag}.details.jsonl").open())
+        print("failure changes", failed ^ {(r["nodeid"], r["stage"]) for r in again if r["outcome"] == "failed"})
+PY
+  )
+done
+```
+
+逐项核对日志和 JUnit 中的失败原因。若收集错误导致其他条目缺失，保留原始结果，另用相同选择及 `--continue-on-collection-errors` 生成独立报告。不得通过更换类型、忽略模块或放宽容差掩盖差异。
+
+</details>
+
+<details>
+<summary>本机归档与 SHA-256</summary>
+
+在第 2 节的 `$R` 下执行 `sha256sum -c SHA256SUMS` 和 `sha256sum -c meta/components.sha256`。设备、软件版本和核对结果见 `meta/`，依赖与 InfiniRT 构建见 `logs/`。各轮构建、测试和单独复现保留在 `baseline/` 与 `recheck/`。按表中报告前缀查找 `.exit`、`.json`、`.details.jsonl`、`.summary.txt`、`.xml` 和对应的 `test-*.log`，收集诊断使用 `collect-smoke.log`、`topk-smoke.log`。构建和导入日志使用 `build-*`、`check-*`。跨机按上方命令重建，时间、路径和运行标识会改变文件校验值。
+
+```text
+0f559029c7996a55ce41d167da1765001c46fcbfc2891f8dbc4e743b7b54c1e7  /usr/local/neuware/bin/cncc
+2b00a4aa94021be68c26e606991f9e31a13b4f4e388270a53e00083bb65e4fcc  /usr/local/neuware/include/cnrt.h
+bada6576148b82e6e469a72e2acc21cfde75f22ee59aa96e2cb3346cab219ff4  /usr/local/neuware/include/cnnl_extra.h
+fa471f26aa0314d8dd0b17cf8df435fe68435755879364718981f053f70de64b  /usr/local/neuware/lib64/libcnnl_extra.so
+47c850e8c0eca434a80b9bfc9832ed07f1008d7938b08f9a890e9d14fcee2597  /usr/local/neuware/lib64/libcnnl.so
+7feb195d8ba8c87fb7cf0039803a617ed1c56be3965f3cb988c3168a7da94d4a  /usr/local/neuware/lib64/libcnrt.so
+24248461b26308726c13f0b84ee7560533745433160e1433751ba0c3aa049ca7  /usr/local/neuware/lib64/libcnpapi.so
+8864fe349a1b65b800ae3f41b561cd6ffb2a8cf5fda7a5005ffb168218f0a77d  /usr/local/neuware/lib64/libcndrv.so
+9658e02459beca2410c1d3325a33e4190afcf2ff3d4cb9195b091f4dcf254ab5  /usr/local/python3.10/lib/python3.10/site-packages/torch/lib/libtorch_cpu.so
+89e32683ff6f98a61b27dae6cfe03a5f0560b5c2d0871ee24617892d99ceee0a  /usr/local/python3.10/lib/python3.10/site-packages/torch_mlu/csrc/lib/libtorch_mlu.so
+f7c7d1156997841e63d136ed986cfe6276971d3ca431fb04e7ce7abb71699469  /usr/local/python3.10/lib/python3.10/site-packages/torch_mlu/csrc/lib/libtorch_mlu_python.so
+464e08e4a90c3bcbc046e786a504fffd4a2e368c0672b32dd32111e67d16a072  meta/components.sha256
+ee9f093fdacf68ed671b9a680923af63d6275a81ec2f1f5b49c1f460feae1594  rt/prefix/lib/libinfinirt.so
+2ceb106b0ec1a89afb3397ab1903a4df87b14852196125c8f9318cca36258654  baseline/build-smoke.log
+c33a38487c41402b8fba5591ddcf255a8971cded351568b5ac198d75018f8a2a  baseline/check-smoke.log
+3615c1272ef6de046afd71a2ba52cd6c6ac17ea758bd640157084f6d37010b78  baseline/smoke.slots.json
+ffd24fc0342f228176593aca866a769c735779eac7a3aba854bafb2d8af1a967  baseline/collect-smoke.log
+3e71690b206b5031a41d4946d36a43f29f78293e7ad2b672be333528912fcb9d  baseline/topk-smoke.log
+39ee69a35f59dd301e88a5c4dbf64ad7fe1f715e6446e141cb3c404a93328624  baseline/test-smoke-sdk.log
+781e852b64404ea5154f059a6598671701bbcdb2787afde2aad93f37851c4867  baseline/build-full.log
+5c56d108f97fcc8eb4aab6add42b0ff69813ad5b946914b4513ba0de6f1c8e48  recheck/build-full.log
+c760a85c787a353b66eb76f2c18e7e811adbd26f553e09947a88303a263fec01  baseline/smoke.json
+5afbbff92ba63816407a45b27beaaf38aaa0e5222cd2f704a5106960dac300a4  baseline/smoke.details.jsonl
+d0ab1f6368d3eaba217cf708c49d61583091129e8e5b39563ca0fd4d1bba8fc8  baseline/smoke.xml
+d2e357951a2a7c11cc1b377ea80e6d6ab481abb636408d4ebbce9e2f0ff93d74  baseline/retest-smoke.json
+eb0319e56cbf5b85281b66c35dba105610304dbb2c211366780b42b736648df0  baseline/retest-smoke.details.jsonl
+1518af9aba9947b9112fa407dff15b667754edae22789b033a6a2f0e1f99a1e1  baseline/retest-smoke.xml
+0434082d2758a50e7b0f0492ff6068b45624369663e05bf78540f5956a83f31b  baseline/smoke-sdk.json
+cb4d88834026707dd62615a693d01adfb963c3f1914b862b62fb9b8593e4eefc  baseline/smoke-sdk.details.jsonl
+4dd2ee4efe4fd0b7813f40628be4644d7fbbb2388e2d054fdf82785e9e2b4fb5  baseline/smoke-sdk.xml
+05e03d6aa78465453d1ab8c3f2d54ba3d4b9a54ead5d374283fabcc7a31160d6  baseline/retest-smoke-sdk.json
+17596111f9b111a5d6f55ab60b02ce08bdbd05412640d65cf7d7521afac7c864  baseline/retest-smoke-sdk.details.jsonl
+1ccc960e59ab84937839531d905e2bdc8d6170f0f7139e88702c9a0ee0c78b8a  baseline/retest-smoke-sdk.xml
+530437bc21a17e652656261278b7b9bea4989bd1520cedc2810fc352d0182a2b  SHA256SUMS
+```
+
+</details>
+
+<details>
+<summary>本轮接收时的 Cambricon 待办</summary>
+
 待 Cambricon 接手。仅核验阶段 0 环境及基线，在 `cambricon/pytorch:v1.25.3-torch2.1-anolisos8.8-py310` 中记录 MLU 型号、驱动、Neuware、CNRT、cncc、PyTorch 和 torch_mlu 版本，核实 `mtp_592` 编译及实际设备可用性。以 `PLATFORM=cambricon` 按第 4 节的主分支流程复跑并填入 smoke 和全量结果、退出码以及已有失败清单。
+
+</details>
 
 ## 6. 下一阶段
 
+**阶段 0 通过，下一接手方为 MetaX，等待阶段 1 启动。** 43 个算子族与本期 33 个 FP32 入口的范围及接口保持冻结，累计注册 0 项。MetaX 的目标镜像探针和两套固定 master 基线已验收。Cambricon 的工具链、设备和 smoke 已核验，全量构建缺口依第 5 节决定保留。两端均无本阶段候选算子差集。MetaX 的两个 `nrm2` 限制仍只适用于第 4 节列明的输入和版本。
+
+本轮仅交接文档。后续 MetaX 按[换机接收](implementation-plan.md#换机接收)使用推送后核对的本页固定链接及完整文档提交作为 `HANDOFF`，以 `228f45bb5402c098f8ef6a6b4b7c6c68730480c5` 核对本轮仅修改本页，以 `a95428fa225de5862c51b382ffca1eb687b4bc68` 复现两端主分支基线。下一轮回填交接 SHA。本轮未启动阶段 1。
+
+<details>
+<summary>本轮接收时的下一阶段记录</summary>
+
 只有两端完成阶段 0 后，才开始 `blas_copy`、`blas_swap`、`blas_scal`、`blas_axpy` 和生成器接入。MetaX 基线已建立，Cambricon 基线待回填。当前仍未满足阶段 1 准入条件。
+
+</details>
