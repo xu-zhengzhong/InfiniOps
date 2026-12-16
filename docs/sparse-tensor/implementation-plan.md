@@ -1,6 +1,6 @@
 # InfiniRT 与 InfiniOps 稀疏张量及 SPBLAS 算子实施方案
 
-**当前进度** 2026-12-16 需求方批准[阶段 2](stage-2-handoff.md)准入，允许[阶段 1 Cambricon 补验](stage-1-cambricon.md)并行。按[阶段 1 复核](stage-1-handoff.md)使用固定基线。InfiniRT 后续统一合入。[阶段 0](stage-0-handoff.md)的 SpMM 异常留至阶段 6 收尾，数学及内存安全契约保持不变。
+**当前进度** 2026-12-16 需求方批准[阶段 2](stage-2-handoff.md)准入，允许[阶段 1 Cambricon 补验](stage-1-cambricon.md)并行。阶段 2 已完成本机开发，等待[Cambricon 编译与真机回填](stage-2-cambricon.md)，未进入阶段 3。按[阶段 1 复核](stage-1-handoff.md)使用固定基线。InfiniRT 后续统一合入。[阶段 0](stage-0-handoff.md)的 SpMM 异常留至阶段 6 收尾，数学及内存安全契约保持不变。
 
 InfiniRT 提供独立的稀疏张量视图。InfiniOps 在现有分派框架中增加七个统一使用 `spblas_` 前缀的算子。MetaX 调用 mcSPARSE，Cambricon 使用自研 BANG C 内核。每个阶段允许在多台机器并行开发、验证和补验，由阶段负责人汇总可单独评审的变更和各平台证据。换机接手与回填流程见第 6 节。
 
