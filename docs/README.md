@@ -32,6 +32,9 @@ Start with these pages:
 - [Operator API Alignment](operator-api-alignment.md): select an upstream API,
   design canonical signatures, and review names, parameters, overloads, and
   return contracts.
+- [BLAS review guide](blas/review-guide.md) (Chinese) traces FP32 vector
+  operators through InfiniOps and explains the impact on existing operators,
+  dispatch, and builds.
 - [BLAS implementation plan](blas/implementation-plan.md) (Chinese) covers the
   proposed FP32 interfaces and the MetaX and Cambricon validation stages.
 - [API Reference](api/reference.md): generate the Doxygen C++ API reference.
